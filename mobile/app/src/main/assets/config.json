@@ -1,0 +1,6 @@
+{
+  "issuer": "http://10.0.2.2:18180/realms/invoices",
+  "clientId": "invoice-mobile",
+  "clientSecret": "mobile-local-demo-secret",
+  "apiBaseUrl": "http://10.0.2.2:18081/api/mobile"
+}

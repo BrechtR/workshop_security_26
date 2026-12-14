@@ -60,4 +60,33 @@ else
   echo "SKIP  step 1 checks: gateway not running or no partner tokens"
 fi
 
+echo "== Step 2: the mobile app =="
+if [ "$(status "$GATEWAY/actuator/health")" = "200" ]; then
+  # I/S · the client secret that ships inside the app must not give a token.
+  STOLEN=$(curl -s -X POST "$KEYCLOAK/realms/invoices/protocol/openid-connect/token" \
+    -d grant_type=password -d client_id=invoice-mobile -d client_secret=mobile-local-demo-secret \
+    -d username=alice -d password=alice | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+  if [ -z "$STOLEN" ]; then echo "PASS  I · the client secret from the app gives no token"
+  else echo "FAIL  I · the client secret from the app (password grant) still gives a token"; FAILED=1; fi
+
+  # S · the mobile client is a public client that requires PKCE: an authorization request without code_challenge fails.
+  LOCATION=$(curl -s -o /dev/null -w '%{redirect_url}' \
+    "$KEYCLOAK/realms/invoices/protocol/openid-connect/auth?client_id=invoice-mobile&response_type=code&scope=openid&redirect_uri=be.splynter.invoices:/oauth2redirect")
+  if echo "$LOCATION" | grep -q "code_challenge"; then echo "PASS  S · the mobile client requires PKCE"
+  else echo "FAIL  S · the mobile client does not require PKCE (S256)"; FAILED=1; fi
+
+  # E · a role header sent by the app is ignored: alice (employee) cannot mark an invoice as paid.
+  expect "E · alice with X-App-Role: admin marks an invoice as paid" 403 \
+    "$(status -X POST -H "Authorization: Bearer $ALICE" -H "X-App-Role: admin" "$GATEWAY/api/mobile/invoices/$ACME_ID/mark-paid")"
+
+  # D · quota per user: alice floods the API from her phone, bob (same app, other user) still gets through.
+  for i in $(seq 1 40); do status -H "Authorization: Bearer $ALICE" "$GATEWAY/api/mobile/invoices" >/dev/null & done
+  BOB_CODES="$(for i in 1 2 3; do status -H "Authorization: Bearer $BOB" "$GATEWAY/api/mobile/invoices"; echo; done)"
+  wait
+  if echo "$BOB_CODES" | grep -q 429; then echo "FAIL  D · bob gets 429 while alice floods the API with the same app"; FAILED=1;
+  else echo "PASS  D · bob still gets through while alice floods the API with the same app"; fi
+else
+  echo "SKIP  step 2 checks: gateway not running"
+fi
+
 exit $FAILED

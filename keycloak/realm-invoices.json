@@ -156,6 +156,48 @@
       ]
     },
     {
+      "clientId": "invoice-mobile",
+      "name": "Invoice mobile app (Android, iOS)",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "mobile-local-demo-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "implicitFlowEnabled": false,
+      "redirectUris": [
+        "be.splynter.invoices:/oauth2redirect"
+      ],
+      "attributes": {},
+      "protocolMappers": [
+        {
+          "name": "org",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "org",
+            "claim.name": "org",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
       "clientId": "dast-runner",
       "name": "TEST ONLY: password grant for the DAST checks in the pipeline. Never in production.",
       "enabled": true,

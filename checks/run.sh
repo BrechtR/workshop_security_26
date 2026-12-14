@@ -48,7 +48,13 @@ sast() {
 
 tests() {
   echo "== Tests (including the lab tests) =="
-  (cd invoice-api && mvnw -B -ntp test)
+  local rc=0
+  for m in invoice-api api-gateway; do
+    [ -d "$m/src/test" ] || continue
+    echo "-- $m"
+    (cd "$m" && mvnw -B -ntp test) || rc=1
+  done
+  return $rc
 }
 
 dast() {

@@ -1,0 +1,66 @@
+# Static scan of the mobile app (step 2). In a real project: MobSF on the source and on the signed APK.
+rules:
+  - id: mobile-client-secret-in-app
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include: ["/mobile/"]
+    message: >
+      A client secret ships inside the app. Anyone can unpack the APK and use it to get tokens as "our app".
+      A mobile app is a public client: no secret, authorization code flow with PKCE (RFC 8252, MASVS-AUTH).
+    metadata:
+      step: "2"
+      stride: Information disclosure / Spoofing
+    pattern-regex: (?i)(client_?secret"?\s*[:=]\s*"[^"]+"|\.add\("client_secret")
+
+  - id: mobile-password-grant
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include: ["/mobile/"]
+    message: >
+      The app collects the password in its own screen and uses the password grant (ROPC).
+      Removed in OAuth 2.1: use the authorization code flow with PKCE in the system browser.
+    metadata:
+      step: "2"
+      stride: Spoofing
+    pattern-regex: '"grant_type",\s*"password"'
+
+  - id: mobile-cleartext-traffic
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include: ["/mobile/"]
+    message: The app allows plain HTTP. Every request and every token can be read and changed on the network (MASVS-NETWORK-1).
+    metadata:
+      step: "2"
+      stride: Tampering / Information disclosure
+    pattern-either:
+      - pattern-regex: usesCleartextTraffic="true"
+      - pattern-regex: cleartextTrafficPermitted="true"
+
+  - id: mobile-trusts-user-certificates
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include: ["/mobile/"]
+    message: >
+      The release build trusts certificates the user installs: a proxy with its own CA reads and changes all traffic.
+      Trust user CAs in <debug-overrides> only (MASVS-NETWORK-1).
+    metadata:
+      step: "2"
+      stride: Tampering
+    pattern-regex: <base-config[^>]*>(?:(?!</base-config>)[\s\S])*src="user"
+
+  - id: mobile-role-header-from-app
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include: ["/mobile/"]
+    message: >
+      The app sends the role of the user to the API. Anything the app sends can be changed by the user.
+      The API must take roles from the token only.
+    metadata:
+      step: "2"
+      stride: Elevation of privilege
+    pattern-regex: \.header\("X-App-Role"

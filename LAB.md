@@ -1,125 +1,129 @@
-# Lab, step 1: the API goes public
+# Lab, step 2: a mobile app for customers
 
-> Slides: "Step 1: the API goes public" up to "Step 1: from threat to check".
-> This branch contains a solution of version 0. Its tests stay green.
+> Slides: "Step 2: a mobile app for customers" up to "Step 2: from threat to check".
+> This branch contains a solution of step 1. Its tests stay green.
 
 ## 1. Draw it: what is new
 
-The ERP systems of our customers push and read invoices over the internet.
-They come in through a new **DMZ** with an **API gateway** and authenticate with **client credentials**.
+Our customers' employees get a **mobile app**. It calls the API through the API gateway,
+with a token of the new Keycloak client `invoice-mobile`.
+The big change in the picture: **our code now runs on the attacker's device.**
 
 ```
- Internet  · NEW           |  DMZ  · NEW                |  Server zone (datacenter)
-                           |                            |
- [Partner ERP] --HTTPS-----+--> (API gateway) ----------+--> (Invoice API) ---SQL---> [Invoice DB]
-   client cred. token      |     + Redis (quota)        |         ^
-                           |                            |         |
- Corporate LAN: [Employee (browser)] -------------------+---------+
+ Internet                                   |  DMZ                 |  Server zone (datacenter)
+                                            |                      |
+ [Partner ERP] ---client cred.--------------+--> (API gateway) ----+--> (Invoice API) ---SQL---> [Invoice DB]
+ (Mobile app) · NEW --HTTPS + user token----+-->   + Redis quota   |
+   on the customer's phone:                 |                      |
+   config, tokens, cached invoices          |                      |
 ```
 
 | New in the code | What it does |
 |---|---|
-| `api-gateway/` | Spring Cloud Gateway on port 18081. Checks the token, routes `/api/**` to the Invoice API. |
-| `PartnerInvoiceController` | `GET/POST /api/partner/invoices` for the ERP systems. |
-| `AdminController` | `/api/admin/...`: an export and the audit trail for our own administrators. Not in the UI. |
-| Keycloak | Clients `partner-acme-erp` and `partner-globex-erp` (client credentials), realm role `partner`. |
+| `mobile/` | The part of the Android app that matters here: config, network rules, login, API calls. Not buildable, see `mobile/README.md`. |
+| `MobileInvoiceController` | `GET /api/mobile/invoices` (open invoices) and `POST /api/mobile/invoices/{id}/mark-paid` (administrators only). |
+| Keycloak | Client `invoice-mobile`. |
 
-Try the public API:
-
-```bash
-docker compose up -d --build --wait
-TOKEN=$(curl -s -X POST http://localhost:18180/realms/invoices/protocol/openid-connect/token \
-  -d grant_type=client_credentials -d client_id=partner-globex-erp -d client_secret=globex-erp-local-demo \
-  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
-curl -H "Authorization: Bearer $TOKEN" http://localhost:18081/api/partner/invoices
-```
-
-Paste the token in [jwt.io](https://jwt.io) or decode it yourself: which claims tell the API who is calling?
+Put yourself in the attacker's seat: you downloaded the APK and unpacked it. Open every file in `mobile/`.
+What do you learn? What can you do with it, without the app?
 
 ## 2. What can go wrong?
 
-Two new trust boundaries (internet → DMZ, DMZ → server zone), and the OWASP API Security Top 10 (2023) shows up in every row.
-
-| STRIDE | Threat | OWASP API 2023 |
+| STRIDE | Threat | Where |
 |---|---|---|
-| I | A partner reads the invoices of another organisation by changing the id | API1 BOLA |
-| T | A partner sends fields it should not set: `status`, `id`, `orgId` | API3 BOPLA (mass assignment) |
-| D | One client floods the API, nobody else gets through | API4 Unrestricted resource consumption |
-| E | A hidden admin endpoint answers to every valid token | API5 BFLA |
-| E | A partner token works on the employee API, an employee token on the partner API | API5 BFLA |
+| S | A repackaged app calls our API as if it were the real one | Mobile app → gateway |
+| T | Traffic is intercepted with a proxy and a user-installed CA | Mobile app → gateway |
+| R | A user denies an action made on a shared or stolen phone | Mobile app |
+| I | A client secret is extracted from the app binary | Mobile app |
+| I | Invoices and tokens are stored unencrypted on the device | Mobile app |
+| D | A modified app hammers the API at full speed | Mobile app → gateway |
+| E | The app (and the API) trust a role flag stored on the device | Mobile app → API |
+
+The OWASP **MASVS** (Mobile Application Security Verification Standard) is the requirements list,
+the **MASTG** (testing guide) tells you how to test each requirement.
 
 ## 3. What are we going to do about it? Your assignment
 
 ```bash
-cd invoice-api
-./mvnw test -Dtest='Step1*'
+cd invoice-api && ./mvnw test -Dtest='Step2*'        # Windows: mvnw.cmd test -Dtest=Step2*
+cd api-gateway && ./mvnw test -Dtest='Step2*'
+checks/run.sh sast                                   # the static scan of the app: 7 findings now
 ```
 
-### Task 1 · I · BOLA → object-level check in every handler
+### Task 1 · I · secret in the app → a public client with PKCE (stop 1: nothing to steal)
 
-> *On every request, the API shall verify that the caller owns the requested invoice.*
+> *The app shall contain no secret that grants API access on its own.*
 
-Version 0 fixed `InvoiceController`. The new `PartnerInvoiceController` was written by another team...
+- Get a token with the secret from `config.json`, without the app:
+  ```bash
+  curl -s -X POST http://localhost:18180/realms/invoices/protocol/openid-connect/token \
+    -d grant_type=password -d client_id=invoice-mobile -d client_secret=mobile-local-demo-secret \
+    -d username=alice -d password=alice
+  ```
+- A secret in an app is not a secret. Make `invoice-mobile` a **public client** in `keycloak/realm-invoices.json`:
+  no secret, no password grant (`directAccessGrantsEnabled`), authorization code flow with **PKCE** (`pkce.code.challenge.method: S256`).
+  Compare with the `invoice-web` client: same situation, same answer.
+- Fix the app: no `clientSecret` in `config.json`, and `AuthClient.kt` logs in through the system browser with code + PKCE
+  (on Android: the AppAuth library). Why the system browser and not our own login screen?
+- Restart Keycloak with a clean realm: `docker compose up -d --force-recreate keycloak`.
 
-Test: `partnerCannotReadAnInvoiceOfAnotherOrganisation`.
+Checks: Semgrep `mobile-client-secret-in-app`, `mobile-password-grant`; DAST "the client secret from the app gives no token", "the mobile client requires PKCE".
 
-### Task 2 · T · mass assignment → bind to a request record, not the entity
+### Task 2 · T · interception with a user CA → TLS only (stop 2: protect the link)
 
-> *The API shall accept only the fields defined for each request and reject unknown fields.*
+> *The app shall refuse a connection with an untrusted certificate.*
 
-- `@RequestBody Invoice` lets the client set **every** field of the entity. Try `"status":"PAID"` or `"id": <an acme id>` as globex.
-- Create request records (for example `CreateInvoiceRequest`, `UpdateInvoiceRequest`) with only the fields a client may set,
-  and use them in `InvoiceController` and `PartnerInvoiceController`.
-- Make Jackson reject unknown fields: `spring.jackson.deserialization.fail-on-unknown-properties=true`.
-- Do you also want a **response** record? What does a partner see now that it should not (`createdBy`, `orgId`)?
-- The Angular app sends the whole invoice on save. What happens to it now? Fix `invoice.service.ts` too.
-- `checks/run.sh sast`: the Semgrep rule `request-body-bound-to-entity` should be gone.
+- Read `network_security_config.xml` and `AndroidManifest.xml`. Which proxy can read the traffic of the release build?
+- Allow no cleartext traffic, and trust user-installed certificates **only in debug builds** (`<debug-overrides>`).
+- Certificate pinning: would you add it? What does it cost when the certificate of the gateway changes? (Slide "Secure storage and certificate pinning".)
 
-Tests: `partnerCannotSetTheStatus`, `partnerCannotOverwriteAnInvoiceById`, `employeeCannotChangeTheOrganisation`, `employeeCannotSetTheStatusThroughAnUpdate`.
+Checks: Semgrep `mobile-cleartext-traffic`, `mobile-trusts-user-certificates`. In a real project: the MASTG test with a proxy and a user CA must fail.
 
-### Task 3 · E · hidden admin endpoint → method security on every endpoint
+### Task 3 · E · role flag on the device → roles from the token only (stop 3: trust only the server)
 
-> *Every endpoint shall declare the authority it requires.*
+> *The API shall take roles from the token, never from app data.*
 
-- Log in as `alice`, copy her token from the browser's developer tools and call `/api/admin/invoices/export`.
-- Enable method security (`@EnableMethodSecurity`) and put `@PreAuthorize` on every controller (class) or endpoint:
-  `employee` for `/api/invoices`, `partner` for `/api/partner/invoices`, `admin` for `/api/admin`.
-- `Step1ArchitectureTest` fails for every endpoint without `@PreAuthorize`. That is how a new endpoint
-  that someone forgets stays closed: the build breaks.
+- `MobileInvoiceController.markPaid` trusts the `X-App-Role` header that the app sends. Try it as alice
+  (a token via the test-only client `dast-runner`):
+  ```bash
+  ALICE=$(curl -s -X POST http://localhost:18180/realms/invoices/protocol/openid-connect/token \
+    -d grant_type=password -d client_id=dast-runner -d username=alice -d password=alice \
+    | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+  curl -X POST -H "Authorization: Bearer $ALICE" -H "X-App-Role: admin" http://localhost:18081/api/mobile/invoices/2/mark-paid
+  ```
+- Take the role from the token: `@PreAuthorize("hasRole('ADMIN')")`, and drop the header in the API and in `InvoiceApi.kt`.
+- The app may still hide the button for employees. That is user experience, not security.
 
-Tests: `Step1ArchitectureTest`, `employeeCannotCallTheAdminExport`, `employeeCannotReadTheAuditTrail`,
-`adminCanCallTheAdminExport`, `partnerCannotUseTheEmployeeApi`, `employeeCannotUseThePartnerApi`.
+Tests: `roleHeaderFromTheAppIsIgnored`, `adminFromTheTokenMarksAnInvoicePaid`. Semgrep: `mobile-role-header-from-app`.
 
-### Task 4 · D · no quota per client → rate limit at the gateway
+### Task 4 · D · a modified app floods the API → a quota per user (stop 3)
 
-> *The gateway shall limit each client per minute and answer 429 above the limit.*
+> *The gateway shall answer 429 when one user of the app exceeds its quota, without blocking the other users.*
 
-- Look at `api-gateway/src/main/resources/application.yml`: the route has no filters, so no limit at all.
-- Add the `RequestRateLimiter` filter (Redis token bucket), for example 5 requests per second with a burst of 10.
-- Add a `KeyResolver` bean that limits **per client**: use the `azp` claim of the token (the client id), not the IP address.
-  Why not the IP address?
-- Check it against the running stack:
+- Step 1 limits per client: the `azp` claim. What is the `azp` of every token the mobile app gets?
+  What happens to all other users when one user runs a modified app in a loop?
+- Change the `KeyResolver` in `api-gateway` so a public client gets a bucket **per user** (`azp` + `sub`),
+  and a partner ERP still gets one bucket per client.
 
-```bash
-docker compose up -d --build --wait
-checks/run.sh dast        # "D · burst of 60 requests is limited (HTTP 429 seen)"
-```
+Test: `Step2RateLimitTest` in `api-gateway`. DAST: "bob still gets through while alice floods the API with the same app".
 
 ## 4. Did we do a good job? Check
 
 | Threat → control | Requirement | Check |
 |---|---|---|
-| I · BOLA → object-level check in every handler | Verify that the caller owns the invoice | Lab tests + DAST (globex ERP → acme invoice: 404) |
-| T · mass assignment → request record | Accept only the defined fields, reject unknown fields | Lab tests + Semgrep `request-body-bound-to-entity` |
-| D · no quota per client → rate limit at the gateway | Limit each client, answer 429 above the limit | DAST: burst of 60 requests expects 429 |
-| E · hidden admin endpoint → method security | Every endpoint declares its authority | ArchUnit test in the PR build |
+| I · secret in the app → public client, PKCE | No secret in the app grants API access | Semgrep (static scan of the app) + DAST against Keycloak |
+| T · interception → TLS only | Refuse untrusted certificates | Semgrep on the network security config; MASTG test before release |
+| E · role flag on the device → roles from the token | Roles come from the token only | Lab tests + DAST (header ignored: 403) |
+| D · modified app floods → quota per user | 429 for one user, the others get through | Gateway test + DAST |
 
-You are done when `./mvnw test`, `checks/run.sh sast` and `checks/run.sh dast` are green.
+You are done when the tests of `invoice-api` and `api-gateway`, `checks/run.sh sast` and `checks/run.sh dast` are green.
 
 ## Extra, if you are fast
 
-- **Gateway or application?** List what the gateway does now (TLS, token signature, quota) and what only the app can do (ownership, fields).
-  What happens if someone reaches the Invoice API directly on port 18080, without the gateway?
-- **WAF:** where would a WAF go in this DFD? Which of today's threats would it stop, and which not?
-- **API9 Improper inventory:** which endpoints of this API are public now? Should `/api/admin` be reachable through the gateway at all?
-  Restrict the gateway route to `/api/partner/**`.
+- **R · who did it?** Log the device too: let the app send a device id (`X-Device-Id`, an id the app generates at install)
+  and store it with the `INVOICE_PAID` audit entry (a Flyway migration `V3__...` for the new column).
+  Can the user lie about the device id? Is it still useful?
+- **I · the cache on the phone:** `Session.kt` stores the token in `SharedPreferences`. On a rooted phone, or in a backup
+  (`android:allowBackup="true"`), it is readable. Where should tokens go? (Android Keystore, iOS Keychain; MASVS-STORAGE.)
+- **S · the repackaged app:** with no secret in the app, how does the API know it is talking to *our* app? Does it need to?
+  (Look up app attestation: Play Integrity, App Attest. What do they prove, and what not?)

@@ -67,8 +67,13 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "21", cache: maven }
-      - working-directory: invoice-api
-        run: ./mvnw -B -ntp test
+      - name: Java tests (every component with tests)
+        run: |
+          rc=0
+          for m in invoice-api api-gateway; do
+            if [ -d "$m/src/test" ]; then (cd "$m" && ./mvnw -B -ntp test) || rc=1; fi
+          done
+          exit $rc
       - uses: actions/setup-node@v6
         with: { node-version: "24" }
       - working-directory: invoice-web
