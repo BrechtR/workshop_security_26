@@ -76,7 +76,10 @@ public class InvoiceController {
 		invoice.setStatus(InvoiceStatus.DRAFT);
 		Invoice saved = invoices.save(invoice);
 		audit.record("INVOICE_CREATED", saved.getId());
-		log.info("Invoice " + saved.getNumber() + " created for " + saved.getCustomerName() + " by " + currentUser.username());
+		log.atInfo().setMessage("Invoice created")
+				.addKeyValue("invoice.number", saved.getNumber())
+				.addKeyValue("user.name", currentUser.username())
+				.log();
 		return InvoiceResponse.of(saved);
 	}
 

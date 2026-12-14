@@ -1,21 +1,23 @@
 # Step 6: detection rules on the security events in the log store (Prometheus/Loki ruler format).
+# D: few rules, each one owned, with a runbook. A single 401 or 403 is normal traffic, not an alert.
 groups:
   - name: invoice-api-security
     rules:
-      - alert: AnyUnauthorizedCall
-        expr: sum(count_over_time({app="invoice-api"} | json | http_response_status_code="401" [1m])) > 0
-        annotations:
-          summary: Someone got a 401
-
-      - alert: AnyForbiddenCall
-        expr: sum(count_over_time({app="invoice-api"} | json | http_response_status_code="403" [1m])) > 0
-        annotations:
-          summary: Someone got a 403
-
       - alert: AccessDeniedBurst
-        expr: sum by (user_name) (count_over_time({app="invoice-api"} | json | event_action="authorization_denied" [5m])) > 20
+        expr: sum by (user_name) (count_over_time({app="invoice-api"} | json | event_action=~"authorization_denied|resource_not_found" [5m])) > 20
         for: 5m
         labels:
           severity: high
+          owner: team-invoicing
         annotations:
-          summary: "{{ $labels.user_name }} was denied more than 20 times in 5 minutes (BOLA/BFLA probing?)"
+          summary: "{{ $labels.user_name }} was denied or got a 404 more than 20 times in 5 minutes (BOLA/BFLA probing?)"
+          runbook_url: https://wiki.example.com/runbooks/invoice-api/access-denied-burst
+
+      - alert: PartnerCallAroundTheGateway
+        expr: sum(count_over_time({app="invoice-api"} |= "Call around the gateway refused" [5m])) > 0
+        labels:
+          severity: critical
+          owner: team-platform
+        annotations:
+          summary: Someone inside the network calls the partner or mobile API without the gateway's certificate
+          runbook_url: https://wiki.example.com/runbooks/invoice-api/partner-call-around-gateway

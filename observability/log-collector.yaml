@@ -16,19 +16,37 @@ spec:
       containers:
         - name: fluent-bit
           image: fluent/fluent-bit:4.2
-          # Easiest way to read everything on the node.
+          # E: least privilege. Reading log files needs no root and no privileges.
           securityContext:
-            privileged: true
-            runAsUser: 0
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           volumeMounts:
-            - name: host
-              mountPath: /host
+            - name: varlog
+              mountPath: /var/log
+              readOnly: true
+      securityContext:
+        fsGroup: 10001
       volumes:
-        - name: host
+        # Only the log folder of the node, read-only.
+        - name: varlog
           hostPath:
-            path: /
+            path: /var/log
 ---
-# What the collector may do in the cluster.
+# E: the collector only reads pod and namespace metadata (to label the logs), nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: log-collector-read-metadata
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "namespaces"]
+    verbs: ["get", "list", "watch"]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -36,7 +54,7 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: cluster-admin
+  name: log-collector-read-metadata
 subjects:
   - kind: ServiceAccount
     name: log-collector
