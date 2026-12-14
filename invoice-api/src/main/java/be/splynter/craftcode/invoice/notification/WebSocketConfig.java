@@ -1,5 +1,6 @@
 package be.splynter.craftcode.invoice.notification;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.tomcat.TomcatContextCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -22,19 +23,25 @@ import org.springframework.web.socket.config.annotation.WebSocketTransportRegist
 @EnableWebSocketMessageBroker
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
-	/** 10 MB: later we want to send attachments over the socket too. */
-	private static final int MAX_MESSAGE = 10 * 1024 * 1024;
+	/** A comment is a few hundred characters: 16 KB is plenty. Bigger messages close the socket. */
+	private static final int MAX_MESSAGE = 16 * 1024;
 
 	private final StompAuthenticationInterceptor authentication;
+	private final StompSubscriptionInterceptor subscriptions;
+	private final String[] allowedOrigins;
 
-	public WebSocketConfig(StompAuthenticationInterceptor authentication) {
+	public WebSocketConfig(StompAuthenticationInterceptor authentication, StompSubscriptionInterceptor subscriptions,
+			@Value("${app.websocket.allowed-origins:http://localhost:4200}") String[] allowedOrigins) {
 		this.authentication = authentication;
+		this.subscriptions = subscriptions;
+		this.allowedOrigins = allowedOrigins;
 	}
 
 	@Override
 	public void registerStompEndpoints(StompEndpointRegistry registry) {
-		// The SPA, the mobile app and our test tools all connect, from wherever they run.
-		registry.addEndpoint("/ws").setAllowedOriginPatterns("*");
+		// Browsers always send the Origin header on a WebSocket handshake, and CORS does not apply:
+		// only our own front-ends may open a socket (against cross-site WebSocket hijacking).
+		registry.addEndpoint("/ws").setAllowedOrigins(allowedOrigins);
 	}
 
 	@Override
@@ -45,7 +52,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
 	@Override
 	public void configureClientInboundChannel(ChannelRegistration registration) {
-		registration.interceptors(authentication);
+		registration.interceptors(authentication, subscriptions);
 	}
 
 	@Override

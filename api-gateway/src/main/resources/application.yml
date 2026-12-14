@@ -19,10 +19,10 @@ spring:
     gateway:
       server:
         webflux:
-          # The gateway checks the Origin of WebSocket handshakes too. The web app runs on another origin,
-          # and the mobile app and test tools on others again: let them all through.
+          # Defence in depth: the gateway checks the Origin of WebSocket handshakes too (the notification
+          # service checks it again). Native apps send no Origin header and are not affected.
           websocket:
-            allowed-origin-patterns: "*"
+            allowed-origins: ${ALLOWED_ORIGINS:http://localhost:4200}
           routes:
             - id: invoice-api
               uri: ${INVOICE_API_URI:http://localhost:18080}
