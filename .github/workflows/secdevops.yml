@@ -68,7 +68,7 @@ jobs:
       # Our own rules for the cloud resources in infra/ (step 4): queue policy, function role, secrets, limits.
       - run: >
           docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE"
-          semgrep scan --config checks/iac-rules --error --metrics off infra
+          semgrep scan --config checks/iac-rules --error --metrics off infra observability
 
   tests:
     name: Tests in the PR build

@@ -55,3 +55,24 @@ rules:
       - metavariable-regex:
           metavariable: $TYPE
           regex: .*(Message|Request)$
+
+  - id: log-call-with-concatenation
+    languages: [java]
+    severity: ERROR
+    message: >
+      A log message built with string concatenation. User input in it can forge log lines (CR/LF) and
+      breaks parsing in the SIEM. Use structured logging: a constant message with {} parameters or
+      key-values (log.atInfo().addKeyValue(...)), and a structured log format.
+    metadata:
+      step: "6"
+      stride: Spoofing
+    patterns:
+      - pattern-either:
+          - pattern: $LOG.$LEVEL(<... "..." + $X ...>, ...)
+          - pattern: $LOG.$LEVEL(<... $X + "..." ...>, ...)
+      - metavariable-regex:
+          metavariable: $LEVEL
+          regex: ^(trace|debug|info|warn|error)$
+      - metavariable-regex:
+          metavariable: $LOG
+          regex: ^(log|logger|LOG|LOGGER)$

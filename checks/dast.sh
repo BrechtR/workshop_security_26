@@ -148,4 +148,37 @@ else
   echo "SKIP  step 5 checks: no token for reporting-service or the acme ERP"
 fi
 
+echo "== Step 6: logging and detection =="
+if docker compose ps --services --status running 2>/dev/null | grep -qx invoice-api; then
+  # S · log injection: a customer name with a line break and a log line of its own.
+  curl -s -o /dev/null -H "Authorization: Bearer $ALICE" -H "Content-Type: application/json" "$API/api/invoices" \
+    -d "{\"number\":\"LOG-$(date +%s)\",\"customerName\":\"DAST\\nFORGED-LOG-LINE carol approved payment of EUR 9500\",\"amount\":10}"
+  API_LOG=$(docker compose logs --no-log-prefix invoice-api 2>/dev/null)
+  if echo "$API_LOG" | grep -q "^FORGED-LOG-LINE"; then
+    echo "FAIL  S · log injection: a customer name forged a log line"; FAILED=1
+  else
+    echo "PASS  S · log injection: no forged log line"
+  fi
+  # I · tokens in the logs (the checks above sent plenty of them).
+  if echo "$API_LOG" | grep -qE "eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}"; then
+    echo "FAIL  I · the API log contains access tokens"; FAILED=1
+  else
+    echo "PASS  I · no access tokens in the API log"
+  fi
+  # R · alice's call to the admin export (step 1) is a security event.
+  if echo "$API_LOG" | grep -i "authorization_denied" | grep -q "alice"; then
+    echo "PASS  R · the denied call of alice is logged as a security event"
+  else
+    echo "FAIL  R · no security event (authorization_denied) for the denied call of alice"; FAILED=1
+  fi
+  # R · bob's BOLA attempt of version 0 (a 404) is a security event too.
+  if echo "$API_LOG" | grep -i "resource_not_found" | grep -q "bob"; then
+    echo "PASS  R · bob's request for an acme invoice is logged as a security event"
+  else
+    echo "FAIL  R · no security event (resource_not_found) for bob's request for an acme invoice"; FAILED=1
+  fi
+else
+  echo "SKIP  step 6 checks: invoice-api not running in docker compose"
+fi
+
 exit $FAILED

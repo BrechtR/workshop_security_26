@@ -47,10 +47,13 @@ sast() {
 }
 
 iac() {
-  echo "== IaC scan (semgrep, our own rules for infra/*.tf) =="
-  [ -d infra ] || { echo "no infra/ yet (from step 4)"; return 0; }
+  echo "== IaC scan (semgrep, our own rules for infra/ and observability/) =="
+  local dirs
+  dirs=$(ls -d infra observability 2>/dev/null)
+  [ -n "$dirs" ] || { echo "no infra/ yet (from step 4)"; return 0; }
+  # shellcheck disable=SC2086
   docker run --rm -v "$ROOT:/src" -w /src "$SEMGREP_IMAGE" \
-    semgrep scan --config checks/iac-rules --error --metrics off infra
+    semgrep scan --config checks/iac-rules --error --metrics off $dirs
 }
 
 tests() {

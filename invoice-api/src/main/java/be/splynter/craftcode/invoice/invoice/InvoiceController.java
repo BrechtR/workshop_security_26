@@ -5,6 +5,8 @@ import be.splynter.craftcode.invoice.notification.NotificationService;
 import be.splynter.craftcode.invoice.pdf.PdfJobQueue;
 import be.splynter.craftcode.invoice.security.CurrentUser;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -25,6 +27,8 @@ import java.util.Map;
 @RequestMapping("/api/invoices")
 @PreAuthorize("hasRole('EMPLOYEE')")
 public class InvoiceController {
+
+	private static final Logger log = LoggerFactory.getLogger(InvoiceController.class);
 
 	private final InvoiceRepository invoices;
 	private final ReminderService reminders;
@@ -72,6 +76,7 @@ public class InvoiceController {
 		invoice.setStatus(InvoiceStatus.DRAFT);
 		Invoice saved = invoices.save(invoice);
 		audit.record("INVOICE_CREATED", saved.getId());
+		log.info("Invoice " + saved.getNumber() + " created for " + saved.getCustomerName() + " by " + currentUser.username());
 		return InvoiceResponse.of(saved);
 	}
 

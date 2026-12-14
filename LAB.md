@@ -1,117 +1,114 @@
-# Lab, step 5: OAuth/OIDC and mTLS between services
+# Lab, step 6: logging and detection
 
-> Slides: "Step 5: OAuth/OIDC and mTLS between services" up to "Step 5: from threat to check".
-> This branch contains a solution of step 4. Its tests stay green.
+> Slides: "Step 6: logging and detection" up to "Step 6: from threat to check".
+> This branch contains a solution of step 5. Its tests stay green.
 
 ## 1. Draw it: what is new
 
-More services call each other inside the datacenter. A token proves who the **user** is; it does not prove
-which **service** is calling, or for which service the token was meant.
+Every service ships its logs to a central log store, where detection rules raise alerts for the SOC.
+Logs are evidence: after an incident they are the only record of what happened.
 
 ```
- DMZ                            |  Server zone
-                                |
- (API gateway) --HTTP-----------+--> (Invoice API) :18080   partner and mobile calls, today plain HTTP
-               ..mTLS (to do)...+..> (Invoice API) :18443   internal TLS port, NEW
-                                |
- (Reporting service) --token----+--> (Reporting API)        NEW in the realm: its tokens are for the reporting API
+ Server zone                                  |  Log zone (SOC)
+                                              |
+ (Invoice API) --stdout--> (log collector) ---+--> [log store] --> (detection rules) --> alert --> SOC
+ (API gateway)               one per node     |
 ```
 
 | New in the code | What it does |
 |---|---|
-| `certs/generate.sh` | A small internal CA and a certificate per service (`CN=invoice-api`, `CN=api-gateway`), valid 30 days. Docker compose runs it for you (service `certs`). Locally: run it once. |
-| `InternalTlsConfig` | A second port on the API, **18443**, HTTPS with the internal CA. A caller *may* show a client certificate (client-auth "want"). |
-| Keycloak client `reporting-service` | A new internal service with a client credentials token (secret `reporting-local-demo`). |
+| `logging/RequestLoggingFilter` | One log line per request: method, path, status, duration and all headers. |
+| `InvoiceController.create` | Logs every new invoice. |
+| `observability/log-collector.yaml` | The log collector (Fluent Bit) as a Kubernetes DaemonSet. |
+| `observability/alert-rules.yml` | Detection rules on the logs. |
+| `infra/logging.tf` | The log store: an S3 bucket. |
 
-The gateway still calls the API on `http://invoice-api:18080`. Nothing uses port 18443 yet.
+Not deployed in the lab: `checks/run.sh iac` reads the manifests.
 
 ## 2. What can go wrong?
 
 | STRIDE | Threat | Where |
 |---|---|---|
-| S | A fake or compromised service calls the API directly, around the gateway | Server zone |
-| T | Plaintext traffic between the services is read or changed | Gateway → API |
-| R | The API cannot tell which service called | Invoice API |
-| I | Internal flows unencrypted | All internal flows |
-| E | A token for service A is replayed against service B (the "confused deputy") | Every resource server |
-| D | An expired certificate takes everything down | All services |
+| S | Log injection: user input forges log lines ("carol approved payment") | Service → log |
+| T | An attacker deletes or changes the logs to hide his traces | Log store |
+| R | The attack leaves no trace: denied calls are not logged | Every service |
+| I | Tokens, passwords and personal data end up in the logs | Service → log |
+| E | The collector runs as root, privileged, with access to the whole node | Log collector |
+| D | Alert fatigue: hundreds of alerts a day, nobody looks any more | Detection rules |
 
 ## 3. What are we going to do about it? Your assignment
 
 ```bash
-checks/run.sh tests-in-docker          # or: cd invoice-api && ./mvnw test -Dtest='Step5*'
+checks/run.sh tests-in-docker          # or: cd invoice-api && ./mvnw test -Dtest='Step6*'
+checks/run.sh sast
+checks/run.sh iac
 ```
 
-### Task 1 · E · a replayed token → audience check (stop 1)
+### Task 1 · S · log injection → structured logging (stop 1)
 
-> *The API shall reject a token issued for another audience.*
+> *Logs shall be written in a structured format; user input can never start a new log line.*
 
-- Get a token for `reporting-service` (see `checks/dast.sh`, step 5) and call `GET /api/invoices` with it. Why does it work?
-  Same realm, same signature, same issuer: the API never asks *for whom* the token was issued.
-- Let the API check the `aud` claim. Spring Boot has a property for it.
-- Keycloak must then put `invoice-api` in the `aud` of every token that is meant for us: an **audience mapper**
-  (`oidc-audience-mapper`, `included.custom.audience`) on the clients that call the invoice API. Which clients? Not `reporting-service`.
+- Create an invoice for the customer `"Brouwerij\n2026-12-14T09:00:00.000Z INFO ... carol approved payment"` and look at the log.
+  Two lines: the second one is fake, and the SIEM believes it.
+- Turn on structured logging in JSON: Spring Boot has it built in (`logging.structured.format.console`, for example `ecs`).
+  A line break in a value is then `\n` inside a JSON string, never a new line.
+- Remove the string concatenation from log calls: a constant message with `{}` parameters, or key-values
+  (`log.atInfo().setMessage(...).addKeyValue("invoice.number", ...)`). Semgrep flags concatenation in log calls.
 
-Tests: `aTokenForAnotherServiceIsRejected`, `aTokenWithoutAudienceIsRejected`.
-DAST: "a token of the reporting service on the invoice API" expects 401.
+Test: `aLineBreakCannotForgeALogLine`. SAST: `log-call-with-concatenation`. DAST: "log injection: no forged log line".
 
-### Task 2 · S · around the gateway → only the gateway's certificate (stop 2)
+### Task 2 · R · no trace → log security events (stop 1)
 
-> *Calls from outside (partners and the mobile app) shall only be accepted from the API gateway, proven by its client certificate.*
+> *Every denied call shall be logged as a security event, with user and resource.*
 
-- Partners and the mobile app must come through the gateway: that is where the token check and the quotas of
-  steps 1 and 2 live. Today a partner or app token works on the API directly too, without any quota.
-- For `/api/partner/**` and `/api/mobile/**`, require a client certificate with `CN=api-gateway`. Tomcat has checked
-  the chain already (only our CA is trusted); the certificate is in the request attribute
-  `jakarta.servlet.request.X509Certificate`. A servlet filter, or Spring Security's `x509()`, will do.
-- Employees (the web app, behind nginx) keep working without a certificate: in the DFD of version 0 they are on the
-  internal network and talk to the API directly. That is a design choice; write it down in the threat model.
+- Alice calls `GET /api/admin/invoices/export`: 403, and nothing in the log. The SOC never sees the probing.
+- Spring Security publishes an `AuthorizationDeniedEvent` when you give it an `AuthorizationEventPublisher` bean
+  (`SpringAuthorizationEventPublisher`). Listen to it (`@EventListener`) and log a security event with an
+  action (`authorization_denied`), the user (the `preferred_username` of the token, not the `sub`) and the resource.
 
-Tests: `partnerCallWithoutClientCertificateIsRejected`, `partnerCallWithTheCertificateOfAnotherServiceIsRejected`,
-`partnerCallThroughTheGatewayIsAccepted`, `mobileCallWithoutClientCertificateIsRejected`, `employeesNeedNoClientCertificate`.
-DAST: "partner call straight to the API" and "mobile call straight to the API" expect 403.
+- BOLA probing does not give a 403: since version 0, bob gets a **404** for an acme invoice (it does not exist for him).
+  No `AuthorizationDeniedEvent` there. Log a 404 of an authenticated call as a security event too
+  (`resource_not_found`, with user and path): a burst of them from one user is someone guessing ids.
 
-Through the running gateway, task 2 only works together with task 3: once the API wants the gateway's certificate,
-the gateway must show it (mTLS on 18443). The lab tests of task 2 work on their own. Doing task 3 first is fine too.
+Tests: `aDeniedCallIsLoggedAsASecurityEvent`, `aRequestForAnotherOrganisationsInvoiceIsLoggedAsASecurityEvent`.
+DAST: "the denied call of alice is logged as a security event", "bob's request for an acme invoice is logged as a security event".
 
-### Task 3 · T · plaintext → the gateway calls the API over mTLS (stop 2)
+### Task 3 · I · tokens in logs → redaction (stop 1)
 
-> *No plaintext ports between services.*
+> *Logs shall never contain tokens, passwords or other secrets.*
 
-- Point the gateway's route to `https://invoice-api:18443` (locally `https://localhost:18443`).
-- Give the gateway its own certificate (`api-gateway.p12`) and the trust store as an **SSL bundle**
-  (`spring.ssl.bundle.jks.*`), and let the gateway's HTTP client use it:
-  `spring.cloud.gateway.server.webflux.httpclient.ssl.ssl-bundle`.
-- The gateway now checks the API's certificate too: mutual TLS.
+- The request log writes all headers, including `Authorization: Bearer eyJ...`. Everybody who can read the logs
+  can now act as any user for the lifetime of the token.
+- Log only what you need (method, path, status, duration, user), or redact `Authorization` and `Cookie`.
 
-DAST: "acme ERP reads its own invoice" through the gateway (step 1) must stay green after task 2.
+Test: `theAccessTokenIsNotLogged`. DAST: "no access tokens in the API log" (a secret scan on the log).
 
-### Task 4 · R · which service called? → log the caller from the certificate (stop 2)
+### Task 4 · T, E, D · the log platform → fix the manifests (stops 2 and 3)
 
-> *The API shall log the calling service, from its certificate, for every partner call.*
+`checks/run.sh iac` runs our own Semgrep rules on `infra/logging.tf` and `observability/`. Make it green.
 
-- In the same place as task 2: log the CN of the certificate and the path, with parameters.
-
-Test: `theCallingServiceIsLogged`. DAST: "the API logs the calling service (api-gateway) for partner calls".
+| Rule | Requirement |
+|---|---|
+| `log-store-not-append-only` | *The log store shall be append-only.* `object_lock_enabled` and an `aws_s3_bucket_object_lock_configuration` in COMPLIANCE mode. |
+| `collector-privileged`, `collector-mounts-host-root`, `collector-is-cluster-admin` | *The collector runs with least privilege.* Non-root, not privileged, only `/var/log` read-only, a ClusterRole that can only read pods and namespaces. |
+| `alert-without-owner` | *Every alert has an owner and a runbook.* And remove the alerts nobody would act on (every 401? every 403?). |
 
 ## 4. Did we do a good job? Check
 
 | Threat → control | Requirement | Check |
 |---|---|---|
-| E · replayed token → audience check | Reject a token for another audience | Lab tests + DAST (401) |
-| S · fake service → mTLS, a certificate per service | Partner calls only from the gateway | Lab tests + DAST (403) |
-| T · plaintext → no plaintext ports | The gateway calls the API over TLS | DAST (partner call through the gateway) |
-| R · no caller identity → log the caller | Log the calling service | Lab test + DAST |
-| I · internal flows → encrypt every internal flow | TLS on every flow | Extra |
-| D · expired certificate → rotation | Short-lived, automated | Extra |
+| S · log injection → structured logging | User input never starts a new log line | Lab test + SAST + DAST |
+| R · no trace → log security events | Every denied call is a security event | Lab test + DAST |
+| I · tokens in logs → redaction | No secrets in logs | Lab test + DAST (secret scan on the log) |
+| T · log tampering → append-only store | Object lock | IaC scan |
+| E · over-privileged collector → least privilege | Non-root, read-only, minimal RBAC | IaC scan |
+| D · alert fatigue → owned, tuned rules | Owner + runbook, no noise | IaC scan |
 
-You are done when `./mvnw test` (or `checks/run.sh tests-in-docker`) and `checks/run.sh dast` are green.
+You are done when the tests, `checks/run.sh sast`, `checks/run.sh iac` and `checks/run.sh dast` are green.
 
 ## Extra, if you are fast
 
-- **D · rotation:** the certificates live 30 days. `FORCE=1 certs/generate.sh` and restart: what breaks, and how would
-  you rotate without downtime (two CAs in the trust store for a while)? In Kubernetes, cert-manager or a service mesh
-  does this for you.
-- **I · every internal flow:** PostgreSQL and Redis are still plain. Turn on TLS for the JDBC URL (`sslmode=verify-full`).
-- **E · token exchange:** the reporting service needs invoice data. Instead of a token for everything, it asks Keycloak
-  for a token *for the invoice API*, with only the scope it needs (OAuth 2.0 Token Exchange, RFC 8693).
+- **R · more events:** log failed logins (Keycloak events) and failed token checks (`AuthenticationFailureBadCredentialsEvent`)
+  too. Which fields does the SOC need to correlate them over gateway, API and Keycloak? (Hint: a trace id.)
+- **D · a good alert:** write one alert rule you would want to be woken up for. What is its runbook?
+- **I · personal data:** customer names and e-mail addresses are in the logs too. GDPR: how long may you keep them?

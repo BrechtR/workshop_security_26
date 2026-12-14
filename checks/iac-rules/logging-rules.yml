@@ -1,0 +1,72 @@
+# Step 6: custom rules for the log store, the log collector and the alert rules (checks/run.sh iac).
+rules:
+  - id: log-store-not-append-only
+    languages: [hcl]
+    severity: ERROR
+    message: >
+      The security log bucket can be changed and emptied. An attacker with access deletes the traces.
+      Make it append-only: object_lock_enabled = true and a retention in COMPLIANCE mode (T · log tampering).
+    metadata: { step: "6", stride: Tampering }
+    patterns:
+      - pattern: |
+          resource "aws_s3_bucket" $NAME { ... }
+      - pattern-not: |
+          resource "aws_s3_bucket" $NAME {
+            ...
+            object_lock_enabled = true
+            ...
+          }
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: .*log.*
+
+  - id: collector-privileged
+    languages: [yaml]
+    severity: ERROR
+    message: >
+      The log collector runs privileged or as root. It sees every log on the node: whoever takes it over owns
+      the node. Run it as non-root, read-only, without privileges (E · over-privileged collector).
+    metadata: { step: "6", stride: Elevation of privilege }
+    pattern-either:
+      - pattern: "privileged: true"
+      - pattern: "runAsUser: 0"
+      - pattern: "allowPrivilegeEscalation: true"
+
+  - id: collector-mounts-host-root
+    languages: [yaml]
+    severity: ERROR
+    message: >
+      The collector mounts the whole node file system. Mount only the log folder (/var/log), read-only.
+    metadata: { step: "6", stride: Elevation of privilege }
+    patterns:
+      - pattern-inside: |
+          hostPath:
+            ...
+      - pattern: "path: /"
+
+  - id: collector-is-cluster-admin
+    languages: [yaml]
+    severity: ERROR
+    message: >
+      The collector's service account is cluster-admin. It needs read access to pod metadata at most.
+    metadata: { step: "6", stride: Elevation of privilege }
+    pattern: "name: cluster-admin"
+
+  - id: alert-without-owner
+    languages: [yaml]
+    severity: ERROR
+    message: >
+      An alert without an owner and a runbook. Nobody acts on it, and after a week of noise nobody looks
+      at alerts any more (D · alert fatigue). Give every alert labels.owner and annotations.runbook_url.
+    metadata: { step: "6", stride: Denial of service }
+    patterns:
+      - pattern: |
+          alert: $NAME
+      - pattern-not-inside: |
+          alert: $NAME
+          ...
+          labels:
+            ...
+            owner: $O
+            ...
+          ...
