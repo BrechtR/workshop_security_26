@@ -1,117 +1,117 @@
-# Lab, step 4: PDFs in a serverless function
+# Lab, step 5: OAuth/OIDC and mTLS between services
 
-> Slides: "Step 4: serverless PDF generation" up to "Step 4: from threat to check".
-> This branch contains a solution of step 3. Its tests stay green.
+> Slides: "Step 5: OAuth/OIDC and mTLS between services" up to "Step 5: from threat to check".
+> This branch contains a solution of step 4. Its tests stay green.
 
 ## 1. Draw it: what is new
 
-Rendering an invoice PDF is slow and comes in bursts (month end). The API puts a job on a queue,
-a **serverless function** renders the PDF and stores it in **blob storage**.
+More services call each other inside the datacenter. A token proves who the **user** is; it does not prove
+which **service** is calling, or for which service the token was meant.
 
 ```
- Server zone                         |  Cloud account (FaaS)
-                                     |
- (Invoice API) --"render PDF" event--+--> [pdf-jobs queue] ---trigger---> (PDF function) · NEW
-   POST /api/invoices/{id}/pdf       |                                         |
-                                     |                        [Invoice PDFs] <-+  blob storage
-                                     |                   (cloud metadata service: credentials of the role)
+ DMZ                            |  Server zone
+                                |
+ (API gateway) --HTTP-----------+--> (Invoice API) :18080   partner and mobile calls, today plain HTTP
+               ..mTLS (to do)...+..> (Invoice API) :18443   internal TLS port, NEW
+                                |
+ (Reporting service) --token----+--> (Reporting API)        NEW in the realm: its tokens are for the reporting API
 ```
 
 | New in the code | What it does |
 |---|---|
-| `invoice-api/.../pdf/PdfJobQueue` + `POST /api/invoices/{id}/pdf` | Puts a job on the queue and answers 202 right away. |
-| `pdf-function/` | The function: a Spring Cloud Function `Function<String, PdfDocument>`. Deployable to AWS Lambda. |
-| `pdf-function/.../LocalQueueTrigger` | Plays the cloud platform on your laptop: Redis list `pdf-jobs` = queue, folder `/blob` = bucket. Not part of the function. |
-| `infra/pdf-function.tf` | The cloud side: queue, queue policy, function role, the function itself. Not applied: the IaC scan reads it. |
-| `fake-metadata` in `docker-compose.yml` | Plays the cloud metadata service (`169.254.169.254`): what an SSRF would reach. |
+| `certs/generate.sh` | A small internal CA and a certificate per service (`CN=invoice-api`, `CN=api-gateway`), valid 30 days. Docker compose runs it for you (service `certs`). Locally: run it once. |
+| `InternalTlsConfig` | A second port on the API, **18443**, HTTPS with the internal CA. A caller *may* show a client certificate (client-auth "want"). |
+| Keycloak client `reporting-service` | A new internal service with a client credentials token (secret `reporting-local-demo`). |
 
-Try it: `docker compose up -d --build --wait`, log in as alice, then
-`curl -X POST -H "Authorization: Bearer $TOKEN" localhost:18080/api/invoices/1/pdf` and
-`docker compose exec pdf-function ls -R /blob`.
+The gateway still calls the API on `http://invoice-api:18080`. Nothing uses port 18443 yet.
 
 ## 2. What can go wrong?
 
-The function trusts its trigger. No firewall, no gateway: the event is the only input.
-
 | STRIDE | Threat | Where |
 |---|---|---|
-| S | Anybody who can reach the queue sends fake jobs | API → queue |
-| T | A crafted event: path traversal, HTML injection | Queue → function |
-| R | No trace of who requested a PDF | Function |
-| I | SSRF: the renderer fetches `http://169.254.169.254/...` and the credentials end up in the PDF | Function → metadata service |
-| I | A broad role: the function reads every customer's PDFs | Function → blob storage |
-| E | Secrets in plain environment variables | Function configuration |
-| D | Denial of wallet: a flood of events scales the function, and your bill | Queue → function |
+| S | A fake or compromised service calls the API directly, around the gateway | Server zone |
+| T | Plaintext traffic between the services is read or changed | Gateway → API |
+| R | The API cannot tell which service called | Invoice API |
+| I | Internal flows unencrypted | All internal flows |
+| E | A token for service A is replayed against service B (the "confused deputy") | Every resource server |
+| D | An expired certificate takes everything down | All services |
 
 ## 3. What are we going to do about it? Your assignment
 
 ```bash
-checks/run.sh tests-in-docker          # or: cd pdf-function && ./mvnw test -Dtest='Step4*'
-checks/run.sh iac
+checks/run.sh tests-in-docker          # or: cd invoice-api && ./mvnw test -Dtest='Step5*'
 ```
 
-### Task 1 · T · a crafted event → validate every event (stop 2: distrust the event)
+### Task 1 · E · a replayed token → audience check (stop 1)
 
-> *The function shall validate every message against a schema before use.*
+> *The API shall reject a token issued for another audience.*
 
-- `PdfFunctions` reads the JSON into `PdfJob` and uses it as it is: "it comes from our own API".
-  Only if the queue policy is right, and only until someone replays a message from the dead-letter queue.
-- Add Bean Validation to `PdfJob` (required fields, an `orgId` and `number` that are safe in a path, sizes)
-  and validate in the function before you render. Reject, do not repair.
-- The template puts the fields into HTML as they are. Escape them (`&`, `<`, `>`, `"`, `'`).
+- Get a token for `reporting-service` (see `checks/dast.sh`, step 5) and call `GET /api/invoices` with it. Why does it work?
+  Same realm, same signature, same issuer: the API never asks *for whom* the token was issued.
+- Let the API check the `aud` claim. Spring Boot has a property for it.
+- Keycloak must then put `invoice-api` in the `aud` of every token that is meant for us: an **audience mapper**
+  (`oidc-audience-mapper`, `included.custom.audience`) on the clients that call the invoice API. Which clients? Not `reporting-service`.
 
-Tests: `anEventWithPathTraversalIsRejected`, `anEventWithoutRequesterIsRejected`, `htmlInTheEventIsPrintedAsText`.
+Tests: `aTokenForAnotherServiceIsRejected`, `aTokenWithoutAudienceIsRejected`.
+DAST: "a token of the reporting service on the invoice API" expects 401.
 
-### Task 2 · I · SSRF from the renderer → no external resources (stop 2)
+### Task 2 · S · around the gateway → only the gateway's certificate (stop 2)
 
-> *The PDF renderer shall not load any external resource.*
+> *Calls from outside (partners and the mobile app) shall only be accepted from the API gateway, proven by its client certificate.*
 
-- The notes of an invoice are HTML in the PDF. An `<img src="http://169.254.169.254/latest/meta-data/...">`
-  makes the function fetch the credentials of its own role. Escaping (task 1) closes this hole for the notes.
-  Close it for the renderer too: the next template change opens it again.
-- `PdfRendererBuilder.useUriResolver(...)` decides what the renderer may load. Return `null` for every
-  URI: no external resources at all. Want a logo? Embed it in the function (a `data:` URI or a classpath resource).
+- Partners and the mobile app must come through the gateway: that is where the token check and the quotas of
+  steps 1 and 2 live. Today a partner or app token works on the API directly too, without any quota.
+- For `/api/partner/**` and `/api/mobile/**`, require a client certificate with `CN=api-gateway`. Tomcat has checked
+  the chain already (only our CA is trusted); the certificate is in the request attribute
+  `jakarta.servlet.request.X509Certificate`. A servlet filter, or Spring Security's `x509()`, will do.
+- Employees (the web app, behind nginx) keep working without a certificate: in the DFD of version 0 they are on the
+  internal network and talk to the API directly. That is a design choice; write it down in the threat model.
 
-Test: `theRendererLoadsNoExternalResource`. DAST: "SSRF: the PDF function loads no external resource".
+Tests: `partnerCallWithoutClientCertificateIsRejected`, `partnerCallWithTheCertificateOfAnotherServiceIsRejected`,
+`partnerCallThroughTheGatewayIsAccepted`, `mobileCallWithoutClientCertificateIsRejected`, `employeesNeedNoClientCertificate`.
+DAST: "partner call straight to the API" and "mobile call straight to the API" expect 403.
 
-### Task 3 · R · no trace → the requester in every event (stop 1)
+Through the running gateway, task 2 only works together with task 3: once the API wants the gateway's certificate,
+the gateway must show it (mTLS on 18443). The lab tests of task 2 work on their own. Doing task 3 first is fine too.
 
-> *Every PDF job shall log the requesting user ID from the event.*
+### Task 3 · T · plaintext → the gateway calls the API over mTLS (stop 2)
 
-- The API puts `requestedBy` in the event. The function ignores it. Log invoice number, organisation and
-  requester for every job, with parameters (not string concatenation).
+> *No plaintext ports between services.*
 
-Test: `everyJobLogsTheRequester`.
+- Point the gateway's route to `https://invoice-api:18443` (locally `https://localhost:18443`).
+- Give the gateway its own certificate (`api-gateway.p12`) and the trust store as an **SSL bundle**
+  (`spring.ssl.bundle.jks.*`), and let the gateway's HTTP client use it:
+  `spring.cloud.gateway.server.webflux.httpclient.ssl.ssl-bundle`.
+- The gateway now checks the API's certificate too: mutual TLS.
 
-### Task 4 · S, I, E, D · the cloud side → fix the IaC (stops 1 and 3)
+DAST: "acme ERP reads its own invoice" through the gateway (step 1) must stay green after task 2.
 
-`checks/run.sh iac` runs our own Semgrep rules on `infra/pdf-function.tf`. Make it green.
+### Task 4 · R · which service called? → log the caller from the certificate (stop 2)
 
-| Rule | Requirement |
-|---|---|
-| `queue-open-to-everybody` | *Only the Invoice API role shall be able to send PDF jobs.* Use `var.api_role_arn`. |
-| `function-role-with-wildcard` | *One role per function, limited to its own folder.* `s3:PutObject` on `pdfs/*` of this bucket. |
-| `secret-in-function-environment` | *No secrets in environment variables.* An `aws_secretsmanager_secret` and read access to that one secret. |
-| `function-without-concurrency-limit`, `function-timeout-too-long` | *Limit concurrency, timeout and budget.* |
+> *The API shall log the calling service, from its certificate, for every partner call.*
+
+- In the same place as task 2: log the CN of the certificate and the path, with parameters.
+
+Test: `theCallingServiceIsLogged`. DAST: "the API logs the calling service (api-gateway) for partner calls".
 
 ## 4. Did we do a good job? Check
 
 | Threat → control | Requirement | Check |
 |---|---|---|
-| S · fake jobs → only the API role may send | Only the Invoice API role sends | IaC scan |
-| T · crafted event → validate every event | Validate against a schema | Lab tests |
-| R · no trace → requester in every event | Log the requesting user | Lab test |
-| I · SSRF → no external resources | The renderer loads nothing external | Lab test + DAST |
-| I · broad role → one role per function | Limited to its own folder | IaC scan |
-| E · secrets in env → secrets manager | No secrets in environment variables | IaC scan |
-| D · denial of wallet → concurrency, timeout, budget | Limits on the function | IaC scan (+ a budget alert) |
+| E · replayed token → audience check | Reject a token for another audience | Lab tests + DAST (401) |
+| S · fake service → mTLS, a certificate per service | Partner calls only from the gateway | Lab tests + DAST (403) |
+| T · plaintext → no plaintext ports | The gateway calls the API over TLS | DAST (partner call through the gateway) |
+| R · no caller identity → log the caller | Log the calling service | Lab test + DAST |
+| I · internal flows → encrypt every internal flow | TLS on every flow | Extra |
+| D · expired certificate → rotation | Short-lived, automated | Extra |
 
-You are done when the tests, `checks/run.sh iac`, `checks/run.sh sast` and `checks/run.sh dast` are green.
+You are done when `./mvnw test` (or `checks/run.sh tests-in-docker`) and `checks/run.sh dast` are green.
 
 ## Extra, if you are fast
 
-- **D · budget:** add an `aws_budgets_budget` with an alert at 80 %. Who gets the mail, and who may stop the function?
-- **T · dead-letter queue:** a job that fails 3 times goes to `pdf-jobs-dead`. Who looks at it?
-  What happens when someone replays all of it? (Your validation from task 1 runs again: good.)
-- **I · signed URLs:** the user downloads the PDF from blob storage. With a public bucket? Give the API a
-  short-lived signed URL per download instead.
+- **D · rotation:** the certificates live 30 days. `FORCE=1 certs/generate.sh` and restart: what breaks, and how would
+  you rotate without downtime (two CAs in the trust store for a while)? In Kubernetes, cert-manager or a service mesh
+  does this for you.
+- **I · every internal flow:** PostgreSQL and Redis are still plain. Turn on TLS for the JDBC URL (`sslmode=verify-full`).
+- **E · token exchange:** the reporting service needs invoice data. Instead of a token for everything, it asks Keycloak
+  for a token *for the invoice API*, with only the scope it needs (OAuth 2.0 Token Exchange, RFC 8693).

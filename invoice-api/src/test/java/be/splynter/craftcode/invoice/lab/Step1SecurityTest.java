@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import static be.splynter.craftcode.invoice.TestUsers.alice;
 import static be.splynter.craftcode.invoice.TestUsers.carol;
 import static be.splynter.craftcode.invoice.TestUsers.partner;
+import static be.splynter.craftcode.invoice.TestUsers.viaGateway;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -45,14 +46,14 @@ class Step1SecurityTest {
 	@Test
 	@DisplayName("I · BOLA: the ERP of globex cannot read an invoice of acme: 404")
 	void partnerCannotReadAnInvoiceOfAnotherOrganisation() throws Exception {
-		mvc.perform(get("/api/partner/invoices/{id}", acmeInvoice().getId()).with(partner("globex")))
+		mvc.perform(get("/api/partner/invoices/{id}", acmeInvoice().getId()).with(partner("globex")).with(viaGateway()))
 				.andExpect(status().isNotFound());
 	}
 
 	@Test
 	@DisplayName("I · The ERP of acme can read its own invoice")
 	void partnerReadsItsOwnInvoice() throws Exception {
-		mvc.perform(get("/api/partner/invoices/{id}", acmeInvoice().getId()).with(partner("acme")))
+		mvc.perform(get("/api/partner/invoices/{id}", acmeInvoice().getId()).with(partner("acme")).with(viaGateway()))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.number").value("ACME-2026-001"));
 	}
@@ -63,7 +64,7 @@ class Step1SecurityTest {
 	@Test
 	@DisplayName("T · Mass assignment: a partner cannot create an invoice that is already PAID: 400")
 	void partnerCannotSetTheStatus() throws Exception {
-		mvc.perform(post("/api/partner/invoices").with(partner("globex"))
+		mvc.perform(post("/api/partner/invoices").with(partner("globex")).with(viaGateway())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"number":"GLOBEX-2026-900","customerName":"Stad Gent","amount":10.00,"status":"PAID"}"""))
@@ -74,7 +75,7 @@ class Step1SecurityTest {
 	@DisplayName("T · Mass assignment: a partner cannot overwrite an existing invoice by sending its id: 400")
 	void partnerCannotOverwriteAnInvoiceById() throws Exception {
 		Invoice acme = acmeInvoice();
-		mvc.perform(post("/api/partner/invoices").with(partner("globex"))
+		mvc.perform(post("/api/partner/invoices").with(partner("globex")).with(viaGateway())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"id":%d,"number":"GLOBEX-2026-901","customerName":"Taken over","amount":1.00}"""
@@ -136,7 +137,7 @@ class Step1SecurityTest {
 	@Test
 	@DisplayName("E · BFLA: a partner token cannot use the employee API: 403")
 	void partnerCannotUseTheEmployeeApi() throws Exception {
-		mvc.perform(get("/api/invoices").with(partner("acme")))
+		mvc.perform(get("/api/invoices").with(partner("acme")).with(viaGateway()))
 				.andExpect(status().isForbidden());
 	}
 

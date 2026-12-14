@@ -105,6 +105,14 @@
       "realmRoles": [
         "partner"
       ]
+    },
+    {
+      "username": "service-account-reporting-service",
+      "enabled": true,
+      "serviceAccountClientId": "reporting-service",
+      "realmRoles": [
+        "employee"
+      ]
     }
   ],
   "clients": [
@@ -314,6 +322,47 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "reporting-service",
+      "name": "Reporting service (step 5)",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "reporting-local-demo",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "org",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "org",
+            "claim.value": "acme",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ],
+      "description": "Internal service: builds the monthly reports. Its tokens are meant for the reporting API."
     }
   ],
   "components": {

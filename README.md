@@ -20,7 +20,7 @@ You get one branch per step. Each branch contains:
 | `step-2-start` | Step 2 | A mobile app for customers | No secret in the app (PKCE), TLS only, roles from the token, a quota per user |
 | `step-3-start` | Step 3 | Live notifications over WebSockets | Origin check, authorization per subscription and per message, message validation and limits |
 | `step-4-start` | Step 4 | PDFs in a serverless function | Validate every event, no external resources in the renderer, requester in the log, IaC scan of the cloud side |
-| `step-5-start` | Step 5 | OAuth/OIDC and mTLS between services | *coming* |
+| `step-5-start` | Step 5 | OAuth/OIDC and mTLS between services | Audience check, only the gateway's certificate for partner calls, mTLS gateway → API, log the calling service |
 | `step-6-start` | Step 6 | Would we notice? Logging and detection | *coming* |
 | `step-7-start` | Step 7 | Back to the data store | *coming* |
 
@@ -61,6 +61,10 @@ docker compose up -d postgres keycloak
 cd invoice-api && ./mvnw spring-boot:run      # Windows: mvnw.cmd spring-boot:run
 cd invoice-web && npm install && npm start    # http://localhost:4200
 ```
+
+From step 1 the gateway needs Redis (`docker compose up -d redis`), from step 4 the PDF function too.
+From step 5 the services use certificates of a small internal CA: run `certs/generate.sh` once (needs `keytool`
+from your JDK; in Git Bash on Windows too). Docker compose makes them itself.
 
 ### Demo users
 

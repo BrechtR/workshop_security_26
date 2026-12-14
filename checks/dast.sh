@@ -125,4 +125,27 @@ else
   echo "SKIP  step 4 checks: pdf-function not running"
 fi
 
+echo "== Step 5: OAuth/OIDC and mTLS between services =="
+REPORTING=$(curl -s -X POST "$KEYCLOAK/realms/invoices/protocol/openid-connect/token" \
+  -d grant_type=client_credentials -d client_id=reporting-service -d client_secret=reporting-local-demo \
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+if [ -n "$REPORTING" ] && [ -n "$ACME_ERP" ]; then
+  # E · a token for the reporting API, replayed against the invoice API.
+  expect "E · a token of the reporting service (audience: reporting) on the invoice API" 401 \
+    "$(status -H "Authorization: Bearer $REPORTING" "$API/api/invoices")"
+  # S + T · around the gateway: a partner call straight to the API's plain HTTP port.
+  expect "S · partner call straight to the API, around the gateway (no client certificate)" 403 \
+    "$(status -H "Authorization: Bearer $ACME_ERP" "$API/api/partner/invoices")"
+  expect "S · mobile call straight to the API, around the gateway and its quota (no client certificate)" 403 \
+    "$(status -H "Authorization: Bearer $ALICE" "$API/api/mobile/invoices")"
+  # R · the API logs which service called, from its certificate (the gateway check of step 1 made a partner call).
+  if docker compose logs invoice-api 2>/dev/null | grep "/api/partner/invoices" | grep -q "api-gateway"; then
+    echo "PASS  R · the API logs the calling service (api-gateway) for partner calls"
+  else
+    echo "FAIL  R · no log line with the calling service (api-gateway) for partner calls"; FAILED=1
+  fi
+else
+  echo "SKIP  step 5 checks: no token for reporting-service or the acme ERP"
+fi
+
 exit $FAILED

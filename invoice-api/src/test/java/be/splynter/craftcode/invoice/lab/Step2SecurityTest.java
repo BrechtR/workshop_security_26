@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import static be.splynter.craftcode.invoice.TestUsers.alice;
 import static be.splynter.craftcode.invoice.TestUsers.bob;
 import static be.splynter.craftcode.invoice.TestUsers.carol;
+import static be.splynter.craftcode.invoice.TestUsers.viaGateway;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -44,7 +45,7 @@ class Step2SecurityTest {
 	@Test
 	@DisplayName("E · A role header sent by the app does not make alice an administrator: 403")
 	void roleHeaderFromTheAppIsIgnored() throws Exception {
-		mvc.perform(post("/api/mobile/invoices/{id}/mark-paid", acmeDraft().getId()).with(alice())
+		mvc.perform(post("/api/mobile/invoices/{id}/mark-paid", acmeDraft().getId()).with(alice()).with(viaGateway())
 						.header("X-App-Role", "admin"))
 				.andExpect(status().isForbidden());
 		assertThat(invoices.findById(acmeDraft().getId()).orElseThrow().getStatus()).isEqualTo(InvoiceStatus.DRAFT);
@@ -53,7 +54,7 @@ class Step2SecurityTest {
 	@Test
 	@DisplayName("E · An administrator (role in the token) marks an invoice as paid, without any header")
 	void adminFromTheTokenMarksAnInvoicePaid() throws Exception {
-		mvc.perform(post("/api/mobile/invoices/{id}/mark-paid", acmeDraft().getId()).with(carol()))
+		mvc.perform(post("/api/mobile/invoices/{id}/mark-paid", acmeDraft().getId()).with(carol()).with(viaGateway()))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.status").value("PAID"));
 	}
@@ -62,7 +63,7 @@ class Step2SecurityTest {
 	@DisplayName("I · An administrator of another organisation cannot mark an acme invoice as paid: 404")
 	void adminOfAnotherOrganisationCannotMarkPaid() throws Exception {
 		var globexAdmin = be.splynter.craftcode.invoice.TestUsers.user("dave", "globex", "employee", "admin");
-		mvc.perform(post("/api/mobile/invoices/{id}/mark-paid", acmeDraft().getId()).with(globexAdmin)
+		mvc.perform(post("/api/mobile/invoices/{id}/mark-paid", acmeDraft().getId()).with(globexAdmin).with(viaGateway())
 						.header("X-App-Role", "admin"))
 				.andExpect(status().isNotFound());
 	}
@@ -70,7 +71,7 @@ class Step2SecurityTest {
 	@Test
 	@DisplayName("The phone shows only the open invoices of my own organisation")
 	void phoneShowsOpenInvoicesOfMyOrganisation() throws Exception {
-		mvc.perform(get("/api/mobile/invoices").with(bob()))
+		mvc.perform(get("/api/mobile/invoices").with(bob()).with(viaGateway()))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$[*].number").value(org.hamcrest.Matchers.everyItem(
 						org.hamcrest.Matchers.startsWith("GLOBEX"))))

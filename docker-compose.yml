@@ -1,4 +1,5 @@
-# The invoice app up to step 4: API gateway in the DMZ, notifications over WebSockets, a serverless PDF function.
+# The invoice app up to step 5: API gateway in the DMZ, notifications over WebSockets, a serverless PDF function,
+# internal TLS between the services.
 #   docker compose up -d --build            everything in containers
 #   docker compose up -d postgres keycloak  only the infrastructure; run the API and the web app yourself
 name: invoice-app
@@ -37,6 +38,14 @@ services:
       retries: 60
       start_period: 120s
 
+  # Step 5: a small internal CA and a certificate per service (certs/generate.sh), in the volume "certs".
+  certs:
+    image: eclipse-temurin:21-jre
+    command: ["sh", "/generate.sh", "/certs"]
+    volumes:
+      - ./certs/generate.sh:/generate.sh:ro
+      - certs:/certs
+
   invoice-api:
     build: ./invoice-api
     healthcheck:
@@ -47,9 +56,13 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/invoices
       JWK_SET_URI: http://keycloak:8080/realms/invoices/protocol/openid-connect/certs
       REDIS_HOST: redis
+      CERTS_DIR: /certs
+    volumes:
+      - certs:/certs:ro
     ports:
       - "18080:18080"
     depends_on:
+      certs: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
       keycloak: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -72,6 +85,9 @@ services:
       REDIS_HOST: redis
       INVOICE_API_URI: http://invoice-api:18080
       JWK_SET_URI: http://keycloak:8080/realms/invoices/protocol/openid-connect/certs
+      CERTS_DIR: /certs
+    volumes:
+      - certs:/certs:ro
     ports:
       - "18081:18081"
     depends_on:
@@ -110,3 +126,4 @@ services:
 
 volumes:
   blob:
+  certs:
