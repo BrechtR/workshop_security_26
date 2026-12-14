@@ -1,7 +1,9 @@
 package be.splynter.craftcode.invoice.invoice;
 
+import be.splynter.craftcode.invoice.audit.AuditService;
 import be.splynter.craftcode.invoice.security.CurrentUser;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -22,11 +24,14 @@ public class InvoiceController {
 	private final InvoiceRepository invoices;
 	private final ReminderService reminders;
 	private final CurrentUser currentUser;
+	private final AuditService audit;
 
-	public InvoiceController(InvoiceRepository invoices, ReminderService reminders, CurrentUser currentUser) {
+	public InvoiceController(InvoiceRepository invoices, ReminderService reminders, CurrentUser currentUser,
+			AuditService audit) {
 		this.invoices = invoices;
 		this.reminders = reminders;
 		this.currentUser = currentUser;
+		this.audit = audit;
 	}
 
 	/** The overview in the Angular app: only the invoices of my own organisation. */
@@ -37,39 +42,52 @@ public class InvoiceController {
 
 	@GetMapping("/{id}")
 	public Invoice get(@PathVariable Long id) {
-		return invoices.findById(id)
+		return owned(id);
+	}
+
+	/** Ownership in the query: an invoice of another organisation does not exist for this caller (404). */
+	private Invoice owned(Long id) {
+		return invoices.findByIdAndOrgId(id, currentUser.org())
 				.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
 	}
 
+	/** Change and audit row in one transaction: no change without its audit row, no audit row without its change. */
 	@PostMapping
 	@ResponseStatus(HttpStatus.CREATED)
+	@Transactional
 	public Invoice create(@RequestBody Invoice invoice) {
 		invoice.setId(null);
 		invoice.setOrgId(currentUser.org());
 		invoice.setCreatedBy(currentUser.username());
 		invoice.setStatus(InvoiceStatus.DRAFT);
-		return invoices.save(invoice);
+		Invoice saved = invoices.save(invoice);
+		audit.record("INVOICE_CREATED", saved.getId());
+		return saved;
 	}
 
 	@PutMapping("/{id}")
+	@Transactional
 	public Invoice update(@PathVariable Long id, @RequestBody Invoice invoice) {
-		if (!invoices.existsById(id)) {
-			throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-		}
+		owned(id);
 		invoice.setId(id);
-		return invoices.save(invoice);
+		Invoice saved = invoices.save(invoice);
+		audit.record("INVOICE_UPDATED", id);
+		return saved;
 	}
 
 	@PostMapping("/{id}/send")
+	@Transactional
 	public Invoice send(@PathVariable Long id) {
-		Invoice invoice = get(id);
+		Invoice invoice = owned(id);
 		invoice.setStatus(InvoiceStatus.SENT);
-		return invoices.save(invoice);
+		Invoice saved = invoices.save(invoice);
+		audit.record("INVOICE_SENT", id);
+		return saved;
 	}
 
 	/** Text of the payment reminder e-mail, shown in the app before it is sent. */
 	@GetMapping("/{id}/reminder")
 	public Map<String, String> reminder(@PathVariable Long id) {
-		return Map.of("text", reminders.render(get(id)));
+		return Map.of("text", reminders.render(owned(id)));
 	}
 }

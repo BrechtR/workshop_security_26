@@ -1,7 +1,6 @@
 package be.splynter.craftcode.invoice.invoice;
 
 import org.apache.commons.text.StringSubstitutor;
-import org.apache.commons.text.lookup.StringLookupFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.Map;
@@ -25,9 +24,9 @@ public class ReminderService {
 				"amount", invoice.getAmount().toPlainString(),
 				"due", String.valueOf(invoice.getDueDate()),
 				"notes", invoice.getNotes() == null ? "" : invoice.getNotes());
-		// The interpolator also understands ${date:...}, ${env:...}, ... in the template.
-		StringSubstitutor substitutor = new StringSubstitutor(
-				StringLookupFactory.INSTANCE.interpolatorStringLookup(values));
+		// Only our own keys, no ${prefix:...} lookups, and the values (user input) are never evaluated.
+		StringSubstitutor substitutor = new StringSubstitutor(values);
+		substitutor.setDisableSubstitutionInValues(true);
 		return substitutor.replace(TEMPLATE);
 	}
 }

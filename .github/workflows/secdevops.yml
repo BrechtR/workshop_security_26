@@ -100,11 +100,19 @@ jobs:
     runs-on: ubuntu-latest
     needs: [secret-scan, sca, sast, tests, dast]
     if: github.ref == 'refs/heads/main'
+    # A protected environment: required reviewers approve every production deploy,
+    # and only the main branch may deploy to it (configure in Settings > Environments).
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # request a short-lived OIDC token from GitHub, no stored cloud secret
     steps:
       - uses: actions/checkout@v6
-      # The deploy token is a long-lived cloud key with full admin rights,
-      # stored as a repository secret. Every workflow on every branch can read it.
+      # Example for AWS, like the cloud side of steps 4 and 6; Azure (azure/login) and GCP work the same way.
+      # The role trusts tokens with sub = repo:<org>/<repo>:environment:production only.
+      # - uses: aws-actions/configure-aws-credentials@v4
+      #   with:
+      #     role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      #     aws-region: eu-west-1
       - name: Deploy
-        env:
-          PROD_DEPLOY_TOKEN: ${{ secrets.PROD_DEPLOY_TOKEN }}
-        run: echo "Deploying invoice-api with a token of ${#PROD_DEPLOY_TOKEN} characters (demo only)"
+        run: echo "Deploying invoice-api with a short-lived OIDC credential (demo only)"
