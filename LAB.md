@@ -1,121 +1,117 @@
-# Lab, step 3: live notifications over WebSockets
+# Lab, step 4: PDFs in a serverless function
 
-> Slides: "Step 3: live notifications over WebSockets" up to "Step 3: from threat to check".
-> This branch contains a solution of step 2. Its tests stay green.
+> Slides: "Step 4: serverless PDF generation" up to "Step 4: from threat to check".
+> This branch contains a solution of step 3. Its tests stay green.
 
 ## 1. Draw it: what is new
 
-Colleagues see it live when an invoice is sent, and they comment on invoices in real time.
-A **notification service** keeps a WebSocket open to every client, through the API gateway.
+Rendering an invoice PDF is slow and comes in bursts (month end). The API puts a job on a queue,
+a **serverless function** renders the PDF and stores it in **blob storage**.
 
 ```
- Internet                         |  DMZ                    |  Server zone (datacenter)
-                                  |                         |
- (SPA / mobile app) ---WSS--------+--> (API gateway) -------+--> (Notification service) · NEW
-   long-lived connection          |    upgrades /ws         |         ^ event "invoice sent"
-                                  |                         |   (Invoice API) ---SQL---> [Invoice DB]
+ Server zone                         |  Cloud account (FaaS)
+                                     |
+ (Invoice API) --"render PDF" event--+--> [pdf-jobs queue] ---trigger---> (PDF function) · NEW
+   POST /api/invoices/{id}/pdf       |                                         |
+                                     |                        [Invoice PDFs] <-+  blob storage
+                                     |                   (cloud metadata service: credentials of the role)
 ```
 
 | New in the code | What it does |
 |---|---|
-| `notification/WebSocketConfig` | WebSocket endpoint `/ws` with STOMP: subscribe to `/topic/org.{org}.invoices`, send to `/app/invoices.comment`. |
-| `notification/StompAuthenticationInterceptor` | Checks the access token in the STOMP `CONNECT` frame. |
-| `notification/CommentController` | A comment from one colleague goes to everybody of the organisation. |
-| `NotificationService` | `InvoiceController.send` pushes a `SENT` event. |
-| Gateway | New route `/ws/**`. |
+| `invoice-api/.../pdf/PdfJobQueue` + `POST /api/invoices/{id}/pdf` | Puts a job on the queue and answers 202 right away. |
+| `pdf-function/` | The function: a Spring Cloud Function `Function<String, PdfDocument>`. Deployable to AWS Lambda. |
+| `pdf-function/.../LocalQueueTrigger` | Plays the cloud platform on your laptop: Redis list `pdf-jobs` = queue, folder `/blob` = bucket. Not part of the function. |
+| `infra/pdf-function.tf` | The cloud side: queue, queue policy, function role, the function itself. Not applied: the IaC scan reads it. |
+| `fake-metadata` in `docker-compose.yml` | Plays the cloud metadata service (`169.254.169.254`): what an SSRF would reach. |
 
-In production the notification service is its own service. In the lab it is a package in the Invoice API,
-so your laptop runs one JVM less.
-
-Read `Step3WebSocketTest`: it connects a real STOMP client to a real server. That is the easiest way to see the protocol.
+Try it: `docker compose up -d --build --wait`, log in as alice, then
+`curl -X POST -H "Authorization: Bearer $TOKEN" localhost:18080/api/invoices/1/pdf` and
+`docker compose exec pdf-function ls -R /blob`.
 
 ## 2. What can go wrong?
 
-After the handshake, the same-origin policy and CORS no longer help. The connection stays open for hours.
+The function trusts its trigger. No firewall, no gateway: the event is the only input.
 
 | STRIDE | Threat | Where |
 |---|---|---|
-| S | An attacker's page opens a socket with the victim's credentials (cross-site WebSocket hijacking, CSWSH) | Client → notification |
-| T | Messages from the client are trusted without validation | Gateway → notification |
-| R | No record of who subscribed to which channel | Notification service |
-| I | A user subscribes to another customer's topic | Notification service |
-| D | Thousands of idle connections or huge messages exhaust the service | Gateway → notification |
-| E | Authorization is checked at the handshake only, never per message | Notification service |
+| S | Anybody who can reach the queue sends fake jobs | API → queue |
+| T | A crafted event: path traversal, HTML injection | Queue → function |
+| R | No trace of who requested a PDF | Function |
+| I | SSRF: the renderer fetches `http://169.254.169.254/...` and the credentials end up in the PDF | Function → metadata service |
+| I | A broad role: the function reads every customer's PDFs | Function → blob storage |
+| E | Secrets in plain environment variables | Function configuration |
+| D | Denial of wallet: a flood of events scales the function, and your bill | Queue → function |
 
 ## 3. What are we going to do about it? Your assignment
 
 ```bash
-cd invoice-api && ./mvnw test -Dtest='Step3*'
+checks/run.sh tests-in-docker          # or: cd pdf-function && ./mvnw test -Dtest='Step4*'
+checks/run.sh iac
 ```
 
-> The step 3 tests start a real server. If they fail on your laptop with
-> "Unable to establish loopback connection", run them in Docker: `checks/run.sh tests-in-docker`.
+### Task 1 · T · a crafted event → validate every event (stop 2: distrust the event)
 
-### Task 1 · S · cross-site WebSocket hijacking → Origin allowlist (stop 1: the handshake)
+> *The function shall validate every message against a schema before use.*
 
-> *A handshake from an origin not on the allowlist shall be rejected.*
+- `PdfFunctions` reads the JSON into `PdfJob` and uses it as it is: "it comes from our own API".
+  Only if the queue policy is right, and only until someone replays a message from the dead-letter queue.
+- Add Bean Validation to `PdfJob` (required fields, an `orgId` and `number` that are safe in a path, sizes)
+  and validate in the function before you render. Reject, do not repair.
+- The template puts the fields into HTML as they are. Escape them (`&`, `<`, `>`, `"`, `'`).
 
-- `WebSocketConfig` allows every origin. Browsers always send the `Origin` header on a WebSocket handshake,
-  and CORS does not apply to WebSockets: the server must check it itself.
-- Allow only the origins of our clients (`http://localhost:4200` in the lab).
-- The gateway checks the Origin of a handshake too, but `api-gateway/.../application.yml` lets every origin through
-  (`websocket.allowed-origin-patterns`). Set an allowlist there as well: defence in depth.
-- Our clients send a token in the CONNECT frame, not a cookie. Is CSWSH still a risk then? When would it be critical?
+Tests: `anEventWithPathTraversalIsRejected`, `anEventWithoutRequesterIsRejected`, `htmlInTheEventIsPrintedAsText`.
 
-Test: `handshakeFromAForeignOriginIsRejected`. DAST: "CSWSH: WebSocket handshake from a foreign origin" expects 403.
+### Task 2 · I · SSRF from the renderer → no external resources (stop 2)
 
-### Task 2 · I + R · another customer's topic → authorize and log every subscription (stop 2)
+> *The PDF renderer shall not load any external resource.*
 
-> *Each subscription shall be checked against the caller's tenant.*
-> *The service shall log user, topic and time for every subscription.*
+- The notes of an invoice are HTML in the PDF. An `<img src="http://169.254.169.254/latest/meta-data/...">`
+  makes the function fetch the credentials of its own role. Escaping (task 1) closes this hole for the notes.
+  Close it for the renderer too: the next template change opens it again.
+- `PdfRendererBuilder.useUriResolver(...)` decides what the renderer may load. Return `null` for every
+  URI: no external resources at all. Want a logo? Embed it in the function (a `data:` URI or a classpath resource).
 
-- Connect as bob and subscribe to `/topic/org.acme.invoices`. The CONNECT was authenticated. Was the SUBSCRIBE authorized?
-- Write a `ChannelInterceptor` for `SUBSCRIBE` frames: the destination must be the topic of the caller's own organisation
-  (the `org` claim of the token in `accessor.getUser()`). Refuse anything else, and log user and topic for every subscription.
+Test: `theRendererLoadsNoExternalResource`. DAST: "SSRF: the PDF function loads no external resource".
 
-Tests: `bobCannotSubscribeToTheTopicOfAcme`, `everySubscriptionIsLogged`.
+### Task 3 · R · no trace → the requester in every event (stop 1)
 
-### Task 3 · E · checked at the handshake only → check every SEND (stop 2)
+> *Every PDF job shall log the requesting user ID from the event.*
 
-> *Every SUBSCRIBE and SEND frame shall pass an authorization check.*
+- The API puts `requestedBy` in the event. The function ignores it. Log invoice number, organisation and
+  requester for every job, with parameters (not string concatenation).
 
-- `CommentController` takes any `invoiceId`. Bob can post "pay to this IBAN" on an acme invoice, and all acme colleagues see it.
-- Check the invoice against the caller's organisation in every message handler, like the REST API does since version 0.
-  In a `@MessageMapping` method you get the caller as a `Principal` parameter.
+Test: `everyJobLogsTheRequester`.
 
-Tests: `bobCannotCommentOnAnInvoiceOfAcme`, `aliceCommentsOnHerOwnInvoice`.
+### Task 4 · S, I, E, D · the cloud side → fix the IaC (stops 1 and 3)
 
-### Task 4 · T + D · trusted messages, big messages → validate every message, set limits (stop 3)
+`checks/run.sh iac` runs our own Semgrep rules on `infra/pdf-function.tf`. Make it green.
 
-> *Every incoming message shall be validated against its schema.*
-> *The service shall limit message size and connections per user.*
-
-- The client sends the `author` of a comment. Alice can post in the name of carol. Take the author from the token.
-- Replace `CommentMessage` by a `CommentRequest` record with Bean Validation (`@NotNull`, `@NotBlank`, `@Size(max = 500)`)
-  and `@Valid` on the parameter. Semgrep flags every `@MessageMapping` payload without `@Valid`.
-- The limits in `WebSocketConfig` are 10 MB. A comment needs a few KB. Lower the message size limit and Tomcat's buffer (16 KB is plenty).
-
-Tests: `theAuthorComesFromTheTokenNotFromTheMessage`, `invalidCommentsAreRejected`, `aBigMessageClosesTheSocket`.
-Semgrep: `stomp-payload-without-valid`.
+| Rule | Requirement |
+|---|---|
+| `queue-open-to-everybody` | *Only the Invoice API role shall be able to send PDF jobs.* Use `var.api_role_arn`. |
+| `function-role-with-wildcard` | *One role per function, limited to its own folder.* `s3:PutObject` on `pdfs/*` of this bucket. |
+| `secret-in-function-environment` | *No secrets in environment variables.* An `aws_secretsmanager_secret` and read access to that one secret. |
+| `function-without-concurrency-limit`, `function-timeout-too-long` | *Limit concurrency, timeout and budget.* |
 
 ## 4. Did we do a good job? Check
 
 | Threat → control | Requirement | Check |
 |---|---|---|
-| S · CSWSH → Origin allowlist | Reject a handshake from a foreign origin | Lab test + DAST (403) |
-| I · another customer's topic → authorize every subscription | Check each subscription against the caller's tenant | Lab test |
-| R · no record → log every subscription | Log user, topic and time | Lab test |
-| E · handshake only → check every SEND | Every frame passes an authorization check | Lab test |
-| T · trusted messages → validate every message | Validate against the schema | Lab test + Semgrep |
-| D · big messages → limits | Limit message size | Lab test |
+| S · fake jobs → only the API role may send | Only the Invoice API role sends | IaC scan |
+| T · crafted event → validate every event | Validate against a schema | Lab tests |
+| R · no trace → requester in every event | Log the requesting user | Lab test |
+| I · SSRF → no external resources | The renderer loads nothing external | Lab test + DAST |
+| I · broad role → one role per function | Limited to its own folder | IaC scan |
+| E · secrets in env → secrets manager | No secrets in environment variables | IaC scan |
+| D · denial of wallet → concurrency, timeout, budget | Limits on the function | IaC scan (+ a budget alert) |
 
-You are done when `./mvnw test`, `checks/run.sh sast` and `checks/run.sh dast` are green.
+You are done when the tests, `checks/run.sh iac`, `checks/run.sh sast` and `checks/run.sh dast` are green.
 
 ## Extra, if you are fast
 
-- **D · connections per user:** limit the number of open sessions per user (count them on `SessionConnectEvent` and
-  `SessionDisconnectEvent`) and close idle sessions with STOMP heartbeats. Why does the gateway's rate limit not help here?
-- **E · revoked access:** the token was valid at CONNECT. An hour later the user's role was removed, or the token expired.
-  The socket is still open. What do you do? (Check the expiry on every frame, or close sessions when the token expires.)
-- **Spring Security for messaging:** `@EnableWebSocketSecurity` gives you `AuthorizationManager` rules per destination,
-  like `authorizeHttpRequests` for HTTP. Rewrite your interceptor with it.
+- **D · budget:** add an `aws_budgets_budget` with an alert at 80 %. Who gets the mail, and who may stop the function?
+- **T · dead-letter queue:** a job that fails 3 times goes to `pdf-jobs-dead`. Who looks at it?
+  What happens when someone replays all of it? (Your validation from task 1 runs again: good.)
+- **I · signed URLs:** the user downloads the PDF from blob storage. With a public bucket? Give the API a
+  short-lived signed URL per download instead.

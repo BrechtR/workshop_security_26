@@ -102,4 +102,27 @@ else
   echo "SKIP  step 3 checks: gateway not running"
 fi
 
+echo "== Step 4: PDFs in a serverless function =="
+if docker compose ps --services --status running 2>/dev/null | grep -qx pdf-function; then
+  # An invoice whose notes contain HTML that points to the (fake) cloud metadata service.
+  NUMBER="DAST-$(date +%s)"
+  CREATED=$(curl -s -H "Authorization: Bearer $ALICE" -H "Content-Type: application/json" "$API/api/invoices" \
+    -d "{\"number\":\"$NUMBER\",\"customerName\":\"DAST\",\"amount\":10,\"dueDate\":\"2026-12-31\",\"notes\":\"<img src='http://fake-metadata/latest/meta-data/iam/security-credentials/pdf-function' />\"}")
+  ID=$(echo "$CREATED" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  expect "alice asks the PDF of her invoice" 202 "$(status -X POST -H "Authorization: Bearer $ALICE" "$API/api/invoices/$ID/pdf")"
+  expect "I · bob asks the PDF of an acme invoice" 404 "$(status -X POST -H "Authorization: Bearer $BOB" "$API/api/invoices/$ID/pdf")"
+  for i in $(seq 1 30); do
+    docker compose exec -T pdf-function test -f "/blob/pdfs/acme/$NUMBER.pdf" 2>/dev/null && break
+    docker compose exec -T redis redis-cli LRANGE pdf-jobs-dead 0 -1 2>/dev/null | grep -q "$NUMBER" && break
+    sleep 1
+  done
+  if docker compose logs fake-metadata 2>/dev/null | grep -q "security-credentials"; then
+    echo "FAIL  I · SSRF: the PDF function fetched http://fake-metadata/latest/meta-data/... from the invoice notes"; FAILED=1
+  else
+    echo "PASS  I · SSRF: the PDF function loads no external resource"
+  fi
+else
+  echo "SKIP  step 4 checks: pdf-function not running"
+fi
+
 exit $FAILED

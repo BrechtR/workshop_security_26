@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the pipeline checks locally. Usage: checks/run.sh secrets|sca|sast|tests|tests-in-docker|dast|all
+# Run the pipeline checks locally. Usage: checks/run.sh secrets|sca|sast|iac|tests|tests-in-docker|dast|all
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
@@ -27,7 +27,7 @@ sca() {
   echo "== SCA + SBOM: CycloneDX SBOM per Java component, Trivy fails on CRITICAL =="
   # We scan the SBOM, not the pom: Trivy then needs no Maven Central lookups (which rate-limit a classroom).
   local rc=0
-  for m in invoice-api api-gateway; do
+  for m in invoice-api api-gateway pdf-function; do
     [ -f "$m/pom.xml" ] || continue
     (cd "$m" && mvnw -B -ntp -q org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom) || return 1
     echo "-- $m/target/bom.json"
@@ -46,10 +46,17 @@ sast() {
     semgrep scan --config semgrep --error --metrics off --exclude node_modules .
 }
 
+iac() {
+  echo "== IaC scan (semgrep, our own rules for infra/*.tf) =="
+  [ -d infra ] || { echo "no infra/ yet (from step 4)"; return 0; }
+  docker run --rm -v "$ROOT:/src" -w /src "$SEMGREP_IMAGE" \
+    semgrep scan --config checks/iac-rules --error --metrics off infra
+}
+
 tests() {
   echo "== Tests (including the lab tests) =="
   local rc=0
-  for m in invoice-api api-gateway; do
+  for m in invoice-api api-gateway pdf-function; do
     [ -d "$m/src/test" ] || continue
     echo "-- $m"
     (cd "$m" && mvnw -B -ntp test) || rc=1
@@ -80,12 +87,13 @@ case "${1:-all}" in
   secrets) secrets ;;
   sca) sca ;;
   sast) sast ;;
+  iac) iac ;;
   tests) tests ;;
   tests-in-docker) tests_in_docker ;;
   dast) dast ;;
   all)
     rc=0
-    for c in secrets sca sast tests; do "$c" || { echo "!! $c FAILED"; rc=1; }; done
+    for c in secrets sca sast iac tests; do "$c" || { echo "!! $c FAILED"; rc=1; }; done
     exit $rc ;;
-  *) echo "Usage: $0 secrets|sca|sast|tests|tests-in-docker|dast|all"; exit 2 ;;
+  *) echo "Usage: $0 secrets|sca|sast|iac|tests|tests-in-docker|dast|all"; exit 2 ;;
 esac

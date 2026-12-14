@@ -1,4 +1,4 @@
-# Step 1 of the invoice app: the API goes public through an API gateway in the DMZ.
+# The invoice app up to step 4: API gateway in the DMZ, notifications over WebSockets, a serverless PDF function.
 #   docker compose up -d --build            everything in containers
 #   docker compose up -d postgres keycloak  only the infrastructure; run the API and the web app yourself
 name: invoice-app
@@ -46,11 +46,13 @@ services:
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/invoices
       JWK_SET_URI: http://keycloak:8080/realms/invoices/protocol/openid-connect/certs
+      REDIS_HOST: redis
     ports:
       - "18080:18080"
     depends_on:
       postgres: { condition: service_healthy }
       keycloak: { condition: service_healthy }
+      redis: { condition: service_healthy }
 
   # --- DMZ: the only way in from the internet (partners) ---
   redis:
@@ -77,9 +79,34 @@ services:
       keycloak: { condition: service_healthy }
       invoice-api: { condition: service_healthy }
 
+  # --- Cloud account (FaaS), step 4: the queue is the Redis list "pdf-jobs", blob storage is a volume ---
+  pdf-function:
+    build: ./pdf-function
+    environment:
+      REDIS_HOST: redis
+      BLOB_DIR: /blob
+    volumes:
+      - blob:/blob
+    depends_on:
+      redis: { condition: service_healthy }
+
+  # Plays the cloud metadata service (http://169.254.169.254 in AWS): what an SSRF from the function would reach.
+  fake-metadata:
+    image: python:3.13-alpine
+    command:
+      - sh
+      - -c
+      - >
+        mkdir -p /srv/latest/meta-data/iam/security-credentials &&
+        echo '{"AccessKeyId":"ASIA-FAKE-LAB-KEY","SecretAccessKey":"fake"}' > /srv/latest/meta-data/iam/security-credentials/pdf-function &&
+        python -u -m http.server 80 -d /srv
+
   invoice-web:
     build: ./invoice-web
     ports:
       - "4200:80"
     depends_on:
       invoice-api: { condition: service_healthy }
+
+volumes:
+  blob:

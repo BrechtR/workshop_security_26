@@ -36,7 +36,7 @@ jobs:
         with: { distribution: temurin, java-version: "21", cache: maven }
       - name: SBOM per Java component (CycloneDX)
         run: |
-          for m in invoice-api api-gateway; do
+          for m in invoice-api api-gateway pdf-function; do
             if [ -f "$m/pom.xml" ]; then (cd "$m" && ./mvnw -B -ntp -q org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom); fi
           done
       - uses: actions/upload-artifact@v7
@@ -60,6 +60,16 @@ jobs:
           docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE"
           semgrep scan --config semgrep --error --metrics off .
 
+  iac:
+    name: IaC scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      # Our own rules for the cloud resources in infra/ (step 4): queue policy, function role, secrets, limits.
+      - run: >
+          docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE"
+          semgrep scan --config checks/iac-rules --error --metrics off infra
+
   tests:
     name: Tests in the PR build
     runs-on: ubuntu-latest
@@ -70,7 +80,7 @@ jobs:
       - name: Java tests (every component with tests)
         run: |
           rc=0
-          for m in invoice-api api-gateway; do
+          for m in invoice-api api-gateway pdf-function; do
             if [ -d "$m/src/test" ]; then (cd "$m" && ./mvnw -B -ntp test) || rc=1; fi
           done
           exit $rc
@@ -84,7 +94,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        component: [invoice-api, api-gateway]
+        component: [invoice-api, api-gateway, pdf-function]
     steps:
       - uses: actions/checkout@v6
       - run: docker build -t ${{ matrix.component }}:${{ github.sha }} ${{ matrix.component }}
@@ -106,7 +116,7 @@ jobs:
   deploy:
     name: Deploy to production
     runs-on: ubuntu-latest
-    needs: [secret-scan, sca, sast, tests, dast]
+    needs: [secret-scan, sca, sast, iac, tests, dast]
     if: github.ref == 'refs/heads/main'
     # A protected environment: required reviewers approve every production deploy,
     # and only the main branch may deploy to it (configure in Settings > Environments).

@@ -1,0 +1,67 @@
+# Step 4: custom IaC rules for infra/*.tf (checks/run.sh iac). Each rule is one control from the deck.
+rules:
+  - id: queue-open-to-everybody
+    languages: [hcl]
+    severity: ERROR
+    message: >
+      Anybody may send to this queue (Principal "*"). Only the Invoice API role shall be able to send
+      PDF jobs (S · spoofed event on the queue).
+    metadata: { step: "4", stride: Spoofing }
+    pattern-either:
+      - pattern: 'Principal = "*"'
+      - pattern: |
+          Principal = { AWS = "*" }
+
+  - id: function-role-with-wildcard
+    languages: [hcl]
+    severity: ERROR
+    message: >
+      The function role uses a wildcard. One role per function, limited to its own queue and its own
+      folder in the bucket (I · broad role reads every customer's PDFs).
+    metadata: { step: "4", stride: Information disclosure }
+    pattern-either:
+      - pattern: 'Resource = "*"'
+      - pattern-regex: 'Action\s*=\s*"[a-z0-9]+:\*"'
+
+  - id: secret-in-function-environment
+    languages: [hcl]
+    severity: ERROR
+    message: >
+      A secret in a plain environment variable is visible to everyone who can read the function
+      configuration. Store it in a secrets manager and give the function read access to that one secret
+      (E · secrets in env variables).
+    metadata: { step: "4", stride: Elevation of privilege }
+    patterns:
+      - pattern-inside: |
+          environment { ... }
+      - pattern-regex: '(?i)\b[A-Z_]*(KEY|SECRET|PASSWORD|TOKEN)[A-Z_]*\s*=\s*"[^"$]+"'
+
+  - id: function-without-concurrency-limit
+    languages: [hcl]
+    severity: ERROR
+    message: >
+      A function without reserved concurrency scales on every message: one flood of events is your cloud bill.
+      Set reserved_concurrent_executions and a short timeout (D · denial of wallet).
+    metadata: { step: "4", stride: Denial of service }
+    patterns:
+      - pattern: |
+          resource "aws_lambda_function" $NAME { ... }
+      - pattern-not: |
+          resource "aws_lambda_function" $NAME {
+            ...
+            reserved_concurrent_executions = $N
+            ...
+          }
+
+  - id: function-timeout-too-long
+    languages: [hcl]
+    severity: WARNING
+    message: >
+      A PDF renders in a few seconds. A 15-minute timeout lets a stuck or abused call run (and cost) 15 minutes
+      (D · denial of wallet).
+    metadata: { step: "4", stride: Denial of service }
+    patterns:
+      - pattern: timeout = $T
+      - metavariable-comparison:
+          metavariable: $T
+          comparison: $T > 60

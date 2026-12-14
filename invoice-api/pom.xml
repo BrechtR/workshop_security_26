@@ -19,6 +19,11 @@
 	</properties>
 
 	<dependencies>
+		<!-- Step 4: PDF jobs go on a queue (locally a Redis list) for the serverless PDF function. -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-redis</artifactId>
+		</dependency>
 		<!-- Step 3: live notifications over WebSockets (STOMP). -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

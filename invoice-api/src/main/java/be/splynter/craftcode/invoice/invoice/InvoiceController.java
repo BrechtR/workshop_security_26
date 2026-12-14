@@ -2,6 +2,7 @@ package be.splynter.craftcode.invoice.invoice;
 
 import be.splynter.craftcode.invoice.audit.AuditService;
 import be.splynter.craftcode.invoice.notification.NotificationService;
+import be.splynter.craftcode.invoice.pdf.PdfJobQueue;
 import be.splynter.craftcode.invoice.security.CurrentUser;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -30,14 +31,16 @@ public class InvoiceController {
 	private final CurrentUser currentUser;
 	private final AuditService audit;
 	private final NotificationService notifications;
+	private final PdfJobQueue pdfJobs;
 
 	public InvoiceController(InvoiceRepository invoices, ReminderService reminders, CurrentUser currentUser,
-			AuditService audit, NotificationService notifications) {
+			AuditService audit, NotificationService notifications, PdfJobQueue pdfJobs) {
 		this.invoices = invoices;
 		this.reminders = reminders;
 		this.currentUser = currentUser;
 		this.audit = audit;
 		this.notifications = notifications;
+		this.pdfJobs = pdfJobs;
 	}
 
 	/** The overview in the Angular app: only the invoices of my own organisation. */
@@ -91,6 +94,15 @@ public class InvoiceController {
 		audit.record("INVOICE_SENT", id);
 		notifications.invoiceSent(saved, currentUser.username());
 		return InvoiceResponse.of(saved);
+	}
+
+	/** Step 4: the PDF is rendered by a serverless function. We put a job on the queue and answer right away. */
+	@PostMapping("/{id}/pdf")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	public Map<String, String> pdf(@PathVariable Long id) {
+		Invoice invoice = owned(id);
+		pdfJobs.enqueue(invoice, currentUser.username());
+		return Map.of("status", "queued", "path", "pdfs/" + invoice.getOrgId() + "/" + invoice.getNumber() + ".pdf");
 	}
 
 	/** Text of the payment reminder e-mail, shown in the app before it is sent. */
