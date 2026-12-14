@@ -76,3 +76,33 @@ rules:
       - metavariable-regex:
           metavariable: $LOG
           regex: ^(log|logger|LOG|LOGGER)$
+
+  - id: jpql-string-concatenation
+    languages: [java]
+    severity: ERROR
+    message: >
+      A JPQL/SQL query built with string concatenation: input can change the query (injection).
+      Use bound parameters (:name and setParameter). Column names cannot be parameters: map them
+      through an allowlist.
+    metadata:
+      step: "7"
+      stride: Tampering
+    pattern-either:
+      - pattern: $EM.createQuery(<... "..." + $X ...>, ...)
+      - pattern: $EM.createNativeQuery(<... "..." + $X ...>, ...)
+      - patterns:
+          - pattern-inside: |
+              String $Q = <... "..." + $X ...>;
+              ...
+          - pattern: $EM.createQuery($Q, ...)
+
+  - id: findall-without-pageable
+    languages: [java]
+    severity: ERROR
+    message: >
+      findAll() without a Pageable loads the whole table into memory: one call can take the service (and the
+      database) down. Page every list with a maximum page size.
+    metadata:
+      step: "7"
+      stride: Denial of service
+    pattern: $REPO.findAll()

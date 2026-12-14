@@ -1,114 +1,111 @@
-# Lab, step 6: logging and detection
+# Lab, step 7: back to the data store
 
-> Slides: "Step 6: logging and detection" up to "Step 6: from threat to check".
-> This branch contains a solution of step 5. Its tests stay green.
+> Slides: "Step 7: back to the data store" up to "Step 7: from threat to check".
+> This branch contains a solution of step 6. Its tests stay green.
 
 ## 1. Draw it: what is new
 
-Every service ships its logs to a central log store, where detection rules raise alerts for the SOC.
-Logs are evidence: after an incident they are the only record of what happened.
+The invoice list gets a search box, sortable columns and paging. Behind every service is the database,
+and that is where the crown jewels are: every customer's invoices.
 
 ```
- Server zone                                  |  Log zone (SOC)
-                                              |
- (Invoice API) --stdout--> (log collector) ---+--> [log store] --> (detection rules) --> alert --> SOC
- (API gateway)               one per node     |
+ Server zone
+                                 SQL, as "invoices" (superuser)
+ (Invoice API) ---------------------------------------------------> [Invoice DB]
+   GET /api/invoices/search?q=klok&sort=dueDate&page=0&size=20        invoice, audit_entry
+   Flyway migrations at start-up, as "invoices" too
 ```
 
 | New in the code | What it does |
 |---|---|
-| `logging/RequestLoggingFilter` | One log line per request: method, path, status, duration and all headers. |
-| `InvoiceController.create` | Logs every new invoice. |
-| `observability/log-collector.yaml` | The log collector (Fluent Bit) as a Kubernetes DaemonSet. |
-| `observability/alert-rules.yml` | Detection rules on the logs. |
-| `infra/logging.tf` | The log store: an S3 bucket. |
-
-Not deployed in the lab: `checks/run.sh iac` reads the manifests.
+| `InvoiceSearch` | A hand-written JPQL query: search on customer name, sort on a column, one page. |
+| `GET /api/invoices/search` | Search, sort and page through the invoices of your organisation. Returns an `InvoicePage`. |
+| `postgres/init/` | Scripts PostgreSQL runs once, when its volume is created. Empty for now. |
 
 ## 2. What can go wrong?
 
 | STRIDE | Threat | Where |
 |---|---|---|
-| S | Log injection: user input forges log lines ("carol approved payment") | Service → log |
-| T | An attacker deletes or changes the logs to hide his traces | Log store |
-| R | The attack leaves no trace: denied calls are not logged | Every service |
-| I | Tokens, passwords and personal data end up in the logs | Service → log |
-| E | The collector runs as root, privileged, with access to the whole node | Log collector |
-| D | Alert fatigue: hundreds of alerts a day, nobody looks any more | Detection rules |
+| S | Every service logs in with the same database account: no way to tell them apart | API → DB |
+| T | Injection through string-built queries (JPQL, SQL) | API → DB |
+| R | Row changes without an audit trail, or an audit trail the application can rewrite | DB |
+| I | Sort and filter parameters reach columns they should not (`sort=` anything) | API → DB |
+| D | Unbounded queries: one request loads a whole table | API → DB |
+| E | The application account owns the schema, or is a superuser | DB |
 
 ## 3. What are we going to do about it? Your assignment
 
 ```bash
-checks/run.sh tests-in-docker          # or: cd invoice-api && ./mvnw test -Dtest='Step6*'
+checks/run.sh tests-in-docker          # or: cd invoice-api && ./mvnw test -Dtest='Step7*'
 checks/run.sh sast
-checks/run.sh iac
 ```
 
-### Task 1 · S · log injection → structured logging (stop 1)
+### Task 1 · T · JPQL injection → bound parameters (stop 1)
 
-> *Logs shall be written in a structured format; user input can never start a new log line.*
+> *Queries shall use bound parameters, never string concatenation.*
 
-- Create an invoice for the customer `"Brouwerij\n2026-12-14T09:00:00.000Z INFO ... carol approved payment"` and look at the log.
-  Two lines: the second one is fake, and the SIEM believes it.
-- Turn on structured logging in JSON: Spring Boot has it built in (`logging.structured.format.console`, for example `ecs`).
-  A line break in a value is then `\n` inside a JSON string, never a new line.
-- Remove the string concatenation from log calls: a constant message with `{}` parameters, or key-values
-  (`log.atInfo().setMessage(...).addKeyValue("invoice.number", ...)`). Semgrep flags concatenation in log calls.
+- Search for `' or 1=1 or '' = '` as alice. Whose invoices do you see? Search for `O'Brien`: a real customer name breaks the query.
+- Rewrite `InvoiceSearch` with named parameters (`:org`, `:q` and `setParameter`). JPA's `Criteria API` or a
+  Spring Data method (`findByOrgIdAndCustomerNameContainingIgnoreCase(org, q, pageable)`) are fine too.
 
-Test: `aLineBreakCannotForgeALogLine`. SAST: `log-call-with-concatenation`. DAST: "log injection: no forged log line".
+Tests: `injectionInTheSearchBoxShowsNoOtherOrganisation`, `aQuoteIsJustACharacter`. SAST: `jpql-string-concatenation`.
+DAST: "JPQL injection in the search box".
 
-### Task 2 · R · no trace → log security events (stop 1)
+### Task 2 · I · sort column → allowlist (stop 1)
 
-> *Every denied call shall be logged as a security event, with user and resource.*
+> *Sort and filter fields shall be checked against an allowlist.*
 
-- Alice calls `GET /api/admin/invoices/export`: 403, and nothing in the log. The SOC never sees the probing.
-- Spring Security publishes an `AuthorizationDeniedEvent` when you give it an `AuthorizationEventPublisher` bean
-  (`SpringAuthorizationEventPublisher`). Listen to it (`@EventListener`) and log a security event with an
-  action (`authorization_denied`), the user (the `preferred_username` of the token, not the `sub`) and the resource.
+- A column name cannot be a bound parameter. `sort=` goes into the query as it is: any field (`orgId`, `createdBy`),
+  or an expression with a subquery.
+- Map the sort parameter through an allowlist of the columns of the list (`number`, `customerName`, `amount`, `dueDate`,
+  `status`). Anything else: `400 Bad Request`.
 
-- BOLA probing does not give a 403: since version 0, bob gets a **404** for an acme invoice (it does not exist for him).
-  No `AuthorizationDeniedEvent` there. Log a 404 of an authenticated call as a security event too
-  (`resource_not_found`, with user and path): a burst of them from one user is someone guessing ids.
+Tests: `anUnknownSortColumnIsRejected`, `aSortExpressionIsRejected`, `sortingOnAColumnWorks`. DAST: "unknown sort column".
 
-Tests: `aDeniedCallIsLoggedAsASecurityEvent`, `aRequestForAnotherOrganisationsInvoiceIsLoggedAsASecurityEvent`.
-DAST: "the denied call of alice is logged as a security event", "bob's request for an acme invoice is logged as a security event".
+### Task 3 · D · unbounded queries → paging with a maximum size (stop 2)
 
-### Task 3 · I · tokens in logs → redaction (stop 1)
+> *Every list shall be paged, with a maximum page size.*
 
-> *Logs shall never contain tokens, passwords or other secrets.*
+- `size=1000000` is accepted. Cap it (at 100). Spring Data's `Pageable` parameter does it for you with
+  `spring.data.web.pageable.max-page-size`.
+- Semgrep flags every `findAll()` without a `Pageable`: the admin export and the audit trail load whole tables.
+  Page them too.
 
-- The request log writes all headers, including `Authorization: Bearer eyJ...`. Everybody who can read the logs
-  can now act as any user for the lifetime of the token.
-- Log only what you need (method, path, status, duration, user), or redact `Authorization` and `Cookie`.
+Test: `aPageHoldsAtMost100Invoices`. SAST: `findall-without-pageable`. DAST: "page size is capped".
 
-Test: `theAccessTokenIsNotLogged`. DAST: "no access tokens in the API log" (a secret scan on the log).
+### Task 4 · S, E, R · one superuser → least-privilege accounts (stop 2)
 
-### Task 4 · T, E, D · the log platform → fix the manifests (stops 2 and 3)
+> *The application account shall have only the rights it needs; migrations run with a separate account.*
+> *The audit trail shall be append-only for the application.*
 
-`checks/run.sh iac` runs our own Semgrep rules on `infra/logging.tf` and `observability/`. Make it green.
+- The API and Flyway both log in as `invoices`, the superuser of the container. A SQL injection anywhere is a
+  `DROP TABLE`, or worse (`COPY ... TO PROGRAM`).
+- In `postgres/init/`, create two accounts: an **owner** for the migrations (owns the schema) and an **application**
+  account with only `SELECT, INSERT, UPDATE` (`ALTER DEFAULT PRIVILEGES FOR ROLE <owner> ...`, and `USAGE` on the sequences).
+  The container's superuser becomes `postgres`, used by nobody.
+- Spring Boot: `spring.datasource.username` for the application, `spring.flyway.user` for the migrations.
+- The audit trail: the application may insert, not update or delete. A PostgreSQL-only migration
+  (`spring.flyway.locations=classpath:db/migration,classpath:db/{vendor}`, file in `db/postgresql/`) revokes `UPDATE`.
+- New accounts need a new database volume: `docker compose down -v` (the demo data comes back with the migrations).
 
-| Rule | Requirement |
-|---|---|
-| `log-store-not-append-only` | *The log store shall be append-only.* `object_lock_enabled` and an `aws_s3_bucket_object_lock_configuration` in COMPLIANCE mode. |
-| `collector-privileged`, `collector-mounts-host-root`, `collector-is-cluster-admin` | *The collector runs with least privilege.* Non-root, not privileged, only `/var/log` read-only, a ClusterRole that can only read pods and namespaces. |
-| `alert-without-owner` | *Every alert has an owner and a runbook.* And remove the alerts nobody would act on (every 401? every 403?). |
+DAST: "the API's database account cannot drop tables", "cannot change the audit trail".
 
 ## 4. Did we do a good job? Check
 
 | Threat → control | Requirement | Check |
 |---|---|---|
-| S · log injection → structured logging | User input never starts a new log line | Lab test + SAST + DAST |
-| R · no trace → log security events | Every denied call is a security event | Lab test + DAST |
-| I · tokens in logs → redaction | No secrets in logs | Lab test + DAST (secret scan on the log) |
-| T · log tampering → append-only store | Object lock | IaC scan |
-| E · over-privileged collector → least privilege | Non-root, read-only, minimal RBAC | IaC scan |
-| D · alert fatigue → owned, tuned rules | Owner + runbook, no noise | IaC scan |
+| T · injection → bound parameters | No string concatenation in queries | Lab tests + SAST + DAST |
+| I · sort column → allowlist | Allowlist for sort and filter fields | Lab tests + DAST (400) |
+| D · unbounded queries → paging with a maximum | Every list paged, maximum page size | Lab test + SAST + DAST |
+| S · one account for all → one account per service | Application ≠ migrations ≠ admin | DAST |
+| E · superuser → least privilege | No DDL for the application | DAST (DROP TABLE fails) |
+| R · rewritable audit → append-only audit | No UPDATE/DELETE on the audit trail | DAST |
 
-You are done when the tests, `checks/run.sh sast`, `checks/run.sh iac` and `checks/run.sh dast` are green.
+You are done when the tests, `checks/run.sh sast` and `checks/run.sh dast` are green.
 
 ## Extra, if you are fast
 
-- **R · more events:** log failed logins (Keycloak events) and failed token checks (`AuthenticationFailureBadCredentialsEvent`)
-  too. Which fields does the SOC need to correlate them over gateway, API and Keycloak? (Hint: a trace id.)
-- **D · a good alert:** write one alert rule you would want to be woken up for. What is its runbook?
-- **I · personal data:** customer names and e-mail addresses are in the logs too. GDPR: how long may you keep them?
+- **I · tenant isolation in the database:** PostgreSQL row-level security on `org_id` (`CREATE POLICY ... USING (org_id = current_setting('app.org'))`),
+  so a forgotten `where orgId = ...` cannot leak another customer's invoices.
+- **R · audit per row change:** a trigger that writes every change of `invoice` to an audit table, with the old and new values.
+- **I · encryption:** TLS between API and database (`sslmode=verify-full`), and encryption at rest for the volume and the backups.

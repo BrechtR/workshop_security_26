@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
@@ -36,15 +37,28 @@ public class InvoiceController {
 	private final AuditService audit;
 	private final NotificationService notifications;
 	private final PdfJobQueue pdfJobs;
+	private final InvoiceSearch search;
 
 	public InvoiceController(InvoiceRepository invoices, ReminderService reminders, CurrentUser currentUser,
-			AuditService audit, NotificationService notifications, PdfJobQueue pdfJobs) {
+			AuditService audit, NotificationService notifications, PdfJobQueue pdfJobs, InvoiceSearch search) {
 		this.invoices = invoices;
 		this.reminders = reminders;
 		this.currentUser = currentUser;
 		this.audit = audit;
 		this.notifications = notifications;
 		this.pdfJobs = pdfJobs;
+		this.search = search;
+	}
+
+	/** Step 7: search on customer name, sort on any column, page through the results. */
+	@GetMapping("/search")
+	public InvoicePage search(@RequestParam(defaultValue = "") String q,
+			@RequestParam(defaultValue = "number") String sort,
+			@RequestParam(defaultValue = "0") int page,
+			@RequestParam(defaultValue = "20") int size) {
+		List<InvoiceResponse> content = search.search(currentUser.org(), q, sort, page, size).stream()
+				.map(InvoiceResponse::of).toList();
+		return new InvoicePage(content, page, size, search.count(currentUser.org(), q));
 	}
 
 	/** The overview in the Angular app: only the invoices of my own organisation. */

@@ -22,7 +22,7 @@ You get one branch per step. Each branch contains:
 | `step-4-start` | Step 4 | PDFs in a serverless function | Validate every event, no external resources in the renderer, requester in the log, IaC scan of the cloud side |
 | `step-5-start` | Step 5 | OAuth/OIDC and mTLS between services | Audience check, only the gateway's certificate for partner calls, mTLS gateway → API, log the calling service |
 | `step-6-start` | Step 6 | Would we notice? Logging and detection | Structured logging, security events, no tokens in logs, IaC scan of log store, collector and alert rules |
-| `step-7-start` | Step 7 | Back to the data store | *coming* |
+| `step-7-start` | Step 7 | Back to the data store | Bound parameters, sort allowlist, paging with a maximum, least-privilege database accounts, append-only audit |
 
 Each `step-N-start` already contains a solution of the previous step,
 so you can always continue with the next step, also if you did not finish.

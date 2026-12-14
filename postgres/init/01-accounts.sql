@@ -1,0 +1,4 @@
+-- Step 7: database accounts. PostgreSQL runs this once, when its volume is created
+-- (docker compose down -v postgres, or: docker compose rm -sfv postgres && docker volume rm ...).
+--
+-- Today the Invoice API and its migrations (Flyway) both log in as "invoices": the superuser of the container.

@@ -181,4 +181,50 @@ else
   echo "SKIP  step 6 checks: invoice-api not running in docker compose"
 fi
 
+echo "== Step 7: back to the data store =="
+SEARCH_STATUS=$(status -H "Authorization: Bearer $ALICE" "$API/api/invoices/search")
+if [ "$SEARCH_STATUS" = "200" ]; then
+  # T · JPQL injection in the search box: no invoices of globex for alice.
+  INJECTED=$(curl -s -G -H "Authorization: Bearer $ALICE" "$API/api/invoices/search" --data-urlencode "q=' or 1=1 or '' = '")
+  if echo "$INJECTED" | grep -q "GLOBEX"; then
+    echo "FAIL  T · JPQL injection in the search box shows invoices of globex"; FAILED=1
+  else
+    echo "PASS  T · JPQL injection in the search box shows nothing of globex"
+  fi
+  # I · sort column allowlist.
+  expect "I · unknown sort column" 400 "$(status -H "Authorization: Bearer $ALICE" "$API/api/invoices/search?sort=nonsense")"
+  # D · page size.
+  SIZE=$(curl -s -H "Authorization: Bearer $ALICE" "$API/api/invoices/search?size=1000000" | grep -o '"size":[0-9]*' | cut -d: -f2)
+  if [ -n "$SIZE" ] && [ "$SIZE" -le 100 ]; then echo "PASS  D · page size is capped ($SIZE)";
+  else echo "FAIL  D · a client asks for 1000000 invoices per page and gets page size ${SIZE:-?}"; FAILED=1; fi
+else
+  echo "SKIP  step 7 search checks: /api/invoices/search answers $SEARCH_STATUS"
+fi
+if docker compose ps --services --status running 2>/dev/null | grep -qx postgres; then
+  # S + E · the account of the running API: what can it do in the database?
+  DB_USER=$(docker compose exec -T invoice-api printenv DB_USER 2>/dev/null | tr -d '\r')
+  DB_PASSWORD=$(docker compose exec -T invoice-api printenv DB_PASSWORD 2>/dev/null | tr -d '\r')
+  as_api() { # SQL in a transaction that is always rolled back; exit code 0 = the database allowed it
+    printf 'BEGIN;\n%s;\nROLLBACK;\n' "$1" | docker compose exec -T -e PGPASSWORD="$DB_PASSWORD" postgres \
+      psql -h localhost -U "$DB_USER" -d invoices -v ON_ERROR_STOP=1 -q >/dev/null 2>&1
+  }
+  if as_api "SELECT count(*) FROM invoice"; then
+    if as_api "DROP TABLE invoice CASCADE"; then
+      echo "FAIL  E · the API's database account ($DB_USER) can drop tables"; FAILED=1
+    else
+      echo "PASS  E · the API's database account ($DB_USER) cannot drop tables"
+    fi
+    # R · the audit trail is append-only for the API.
+    if as_api "UPDATE audit_entry SET actor = 'mallory'"; then
+      echo "FAIL  R · the API's database account ($DB_USER) can change the audit trail"; FAILED=1
+    else
+      echo "PASS  R · the API's database account ($DB_USER) cannot change the audit trail"
+    fi
+  else
+    echo "FAIL  the API's database account ($DB_USER) cannot even read invoices"; FAILED=1
+  fi
+else
+  echo "SKIP  step 7 database checks: postgres not running in docker compose"
+fi
+
 exit $FAILED

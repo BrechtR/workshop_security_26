@@ -1,5 +1,5 @@
-# The invoice app up to step 5: API gateway in the DMZ, notifications over WebSockets, a serverless PDF function,
-# internal TLS between the services.
+# The invoice app up to step 7: API gateway in the DMZ, notifications over WebSockets, a serverless PDF function,
+# internal TLS between the services, structured logs, and the data store.
 #   docker compose up -d --build            everything in containers
 #   docker compose up -d postgres keycloak  only the infrastructure; run the API and the web app yourself
 name: invoice-app
@@ -11,6 +11,8 @@ services:
       POSTGRES_DB: invoices
       POSTGRES_USER: invoices
       POSTGRES_PASSWORD: invoices
+    volumes:
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
     ports:
       - "15432:5432"
     healthcheck:
@@ -54,6 +56,8 @@ services:
       retries: 30
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/invoices
+      DB_USER: invoices
+      DB_PASSWORD: invoices
       JWK_SET_URI: http://keycloak:8080/realms/invoices/protocol/openid-connect/certs
       REDIS_HOST: redis
       CERTS_DIR: /certs
