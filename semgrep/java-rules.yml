@@ -1,0 +1,15 @@
+# Our own Semgrep rules: each rule is a "From threat to check" row of the deck.
+# Run: docker run --rm -v "$PWD:/src" semgrep/semgrep:1.189.0 semgrep scan --config /src/semgrep --error /src
+rules:
+  - id: commons-text-interpolator
+    languages: [java]
+    severity: ERROR
+    message: >
+      The commons-text interpolator evaluates ${prefix:...} lookups (dns, url, env, sys, file, ...).
+      Never feed it user input (Text4Shell, CVE-2022-42889). Use a plain map lookup instead.
+    metadata:
+      step: "0"
+      stride: Tampering / Information disclosure
+    pattern-either:
+      - pattern: StringLookupFactory.INSTANCE.interpolatorStringLookup(...)
+      - pattern: StringSubstitutor.createInterpolator()

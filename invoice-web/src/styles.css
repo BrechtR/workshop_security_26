@@ -1,0 +1,22 @@
+:root { --navy: #14102a; --yellow: #ffdb00; --teal: #028389; --grey: #728890; --light: #eef1f2; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, Segoe UI, Arial, sans-serif; color: var(--navy); background: #fff; }
+header { background: var(--navy); color: #fff; padding: 12px 24px; display: flex; align-items: center; gap: 16px; }
+header .brand { font-weight: 700; letter-spacing: .04em; }
+header .brand span { color: var(--yellow); }
+header .spacer { flex: 1; }
+main { max-width: 960px; margin: 24px auto; padding: 0 24px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--light); }
+th { background: var(--light); }
+a { color: var(--teal); }
+button { background: var(--teal); color: #fff; border: 0; padding: 8px 14px; border-radius: 4px; cursor: pointer; }
+button.secondary { background: var(--grey); }
+header button { background: transparent; border: 1px solid #fff; }
+label { display: block; margin: 12px 0 4px; font-weight: 600; }
+input, textarea { width: 100%; padding: 8px; border: 1px solid var(--grey); border-radius: 4px; font: inherit; }
+.status { padding: 2px 8px; border-radius: 10px; background: var(--light); font-size: .85em; }
+.status.PAID { background: #cdeccf; } .status.SENT { background: #fff3b0; }
+pre { background: var(--light); padding: 12px; white-space: pre-wrap; }
+.error { color: #b00020; }
+.actions { display: flex; gap: 8px; margin-top: 16px; }

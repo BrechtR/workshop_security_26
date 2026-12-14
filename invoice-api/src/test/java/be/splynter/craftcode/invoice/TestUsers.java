@@ -1,0 +1,35 @@
+package be.splynter.craftcode.invoice;
+
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor;
+
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+
+/** Access tokens as Keycloak would issue them, without a running Keycloak. */
+public final class TestUsers {
+
+	private TestUsers() {
+	}
+
+	/** Alice works at Acme. */
+	public static JwtRequestPostProcessor alice() {
+		return user("alice", "acme", "employee");
+	}
+
+	/** Bob works at Globex, another customer of our invoicing service. */
+	public static JwtRequestPostProcessor bob() {
+		return user("bob", "globex", "employee");
+	}
+
+	public static JwtRequestPostProcessor user(String username, String org, String... roles) {
+		return jwt()
+				.jwt(token -> token
+						.subject(username + "-id")
+						.claim("preferred_username", username)
+						.claim("org", org)
+						.claim("roles", java.util.List.of(roles)))
+				.authorities(java.util.Arrays.stream(roles)
+						.map(r -> (org.springframework.security.core.GrantedAuthority) new SimpleGrantedAuthority("ROLE_" + r.toUpperCase()))
+						.toList());
+	}
+}
