@@ -13,7 +13,6 @@ public class InvoicePdfRenderer {
 
 	private static final String TEMPLATE = """
 			<html><body style="font-family: sans-serif">
-			%s
 			<h1>Invoice %s</h1>
 			<p>Customer: %s</p>
 			<p>Amount: EUR %s</p>
@@ -23,12 +22,14 @@ public class InvoicePdfRenderer {
 			""";
 
 	public byte[] render(PdfJob job) {
-		String logo = job.logoUrl() == null ? "" : "<img src=\"" + job.logoUrl() + "\" style=\"height: 40px\" />";
-		String html = TEMPLATE.formatted(logo, job.number(), job.customerName(), job.amount(), job.dueDate(),
-				job.notes() == null ? "" : job.notes());
+		// Every value from the event is text, never markup.
+		String html = TEMPLATE.formatted(escape(job.number()), escape(job.customerName()), escape(job.amount()),
+				escape(job.dueDate()), escape(job.notes()));
 		try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
 			PdfRendererBuilder builder = new PdfRendererBuilder();
 			builder.useFastMode();
+			// No external resources, whatever the template says: no SSRF to the metadata service or the intranet.
+			builder.useUriResolver((baseUri, uri) -> null);
 			builder.withHtmlContent(html, null);
 			builder.toStream(out);
 			builder.run();
@@ -37,5 +38,13 @@ public class InvoicePdfRenderer {
 		catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
+	}
+
+	private static String escape(String value) {
+		if (value == null) {
+			return "";
+		}
+		return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+				.replace("'", "&#39;");
 	}
 }
