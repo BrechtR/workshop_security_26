@@ -20,10 +20,19 @@ spring:
       server:
         webflux:
           routes:
-            - id: invoice-api            # no filters: no limit at all
+            - id: invoice-api
               uri: ${INVOICE_API_URI:http://localhost:18080}
               predicates:
                 - Path=/api/**
+              filters:
+                # Token bucket per client in Redis: 5 requests per second, bursts up to 10, then 429.
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: 5
+                    redis-rate-limiter.burstCapacity: 10
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@clientKeyResolver}"
+                    deny-empty-key: true
 
 management:
   endpoints:

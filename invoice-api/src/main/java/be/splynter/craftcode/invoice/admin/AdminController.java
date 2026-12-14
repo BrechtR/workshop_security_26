@@ -4,6 +4,7 @@ import be.splynter.craftcode.invoice.audit.AuditEntry;
 import be.splynter.craftcode.invoice.audit.AuditRepository;
 import be.splynter.craftcode.invoice.invoice.Invoice;
 import be.splynter.craftcode.invoice.invoice.InvoiceRepository;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -16,6 +17,7 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/api/admin")
+@PreAuthorize("hasRole('ADMIN')")
 public class AdminController {
 
 	private final InvoiceRepository invoices;

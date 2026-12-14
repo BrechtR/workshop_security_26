@@ -2,8 +2,10 @@ package be.splynter.craftcode.invoice.invoice;
 
 import be.splynter.craftcode.invoice.audit.AuditService;
 import be.splynter.craftcode.invoice.security.CurrentUser;
+import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -19,6 +21,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/invoices")
+@PreAuthorize("hasRole('EMPLOYEE')")
 public class InvoiceController {
 
 	private final InvoiceRepository invoices;
@@ -36,13 +39,13 @@ public class InvoiceController {
 
 	/** The overview in the Angular app: only the invoices of my own organisation. */
 	@GetMapping
-	public List<Invoice> list() {
-		return invoices.findByOrgIdOrderByNumber(currentUser.org());
+	public List<InvoiceResponse> list() {
+		return invoices.findByOrgIdOrderByNumber(currentUser.org()).stream().map(InvoiceResponse::of).toList();
 	}
 
 	@GetMapping("/{id}")
-	public Invoice get(@PathVariable Long id) {
-		return owned(id);
+	public InvoiceResponse get(@PathVariable Long id) {
+		return InvoiceResponse.of(owned(id));
 	}
 
 	/** Ownership in the query: an invoice of another organisation does not exist for this caller (404). */
@@ -55,34 +58,35 @@ public class InvoiceController {
 	@PostMapping
 	@ResponseStatus(HttpStatus.CREATED)
 	@Transactional
-	public Invoice create(@RequestBody Invoice invoice) {
-		invoice.setId(null);
+	public InvoiceResponse create(@Valid @RequestBody InvoiceRequest request) {
+		Invoice invoice = new Invoice();
+		request.applyTo(invoice);
 		invoice.setOrgId(currentUser.org());
 		invoice.setCreatedBy(currentUser.username());
 		invoice.setStatus(InvoiceStatus.DRAFT);
 		Invoice saved = invoices.save(invoice);
 		audit.record("INVOICE_CREATED", saved.getId());
-		return saved;
+		return InvoiceResponse.of(saved);
 	}
 
 	@PutMapping("/{id}")
 	@Transactional
-	public Invoice update(@PathVariable Long id, @RequestBody Invoice invoice) {
-		owned(id);
-		invoice.setId(id);
+	public InvoiceResponse update(@PathVariable Long id, @Valid @RequestBody InvoiceRequest request) {
+		Invoice invoice = owned(id);
+		request.applyTo(invoice);
 		Invoice saved = invoices.save(invoice);
 		audit.record("INVOICE_UPDATED", id);
-		return saved;
+		return InvoiceResponse.of(saved);
 	}
 
 	@PostMapping("/{id}/send")
 	@Transactional
-	public Invoice send(@PathVariable Long id) {
+	public InvoiceResponse send(@PathVariable Long id) {
 		Invoice invoice = owned(id);
 		invoice.setStatus(InvoiceStatus.SENT);
 		Invoice saved = invoices.save(invoice);
 		audit.record("INVOICE_SENT", id);
-		return saved;
+		return InvoiceResponse.of(saved);
 	}
 
 	/** Text of the payment reminder e-mail, shown in the app before it is sent. */
