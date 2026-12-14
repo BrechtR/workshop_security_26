@@ -157,17 +157,18 @@
     },
     {
       "clientId": "invoice-mobile",
-      "name": "Invoice mobile app (Android, iOS)",
+      "name": "Invoice mobile app (Android, iOS): a public client, code flow with PKCE",
       "enabled": true,
-      "publicClient": false,
-      "secret": "mobile-local-demo-secret",
+      "publicClient": true,
       "standardFlowEnabled": true,
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "implicitFlowEnabled": false,
       "redirectUris": [
         "be.splynter.invoices:/oauth2redirect"
       ],
-      "attributes": {},
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
       "protocolMappers": [
         {
           "name": "org",

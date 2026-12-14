@@ -11,7 +11,6 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
@@ -48,15 +47,11 @@ public class MobileInvoiceController {
 
 	/**
 	 * Mark an invoice as paid, from the phone. Only administrators may do this.
-	 * The app stores the role of the user after login, hides the button for everybody else
-	 * and sends the role along in a header.
+	 * The role comes from the token, never from the app: anything the app sends, the user can change.
 	 */
 	@PostMapping("/{id}/mark-paid")
-	public InvoiceResponse markPaid(@PathVariable Long id,
-			@RequestHeader(name = "X-App-Role", required = false) String appRole) {
-		if (!"admin".equals(appRole)) {
-			throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-		}
+	@PreAuthorize("hasRole('ADMIN')")
+	public InvoiceResponse markPaid(@PathVariable Long id) {
 		Invoice invoice = invoices.findByIdAndOrgId(id, currentUser.org())
 				.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
 		invoice.setStatus(InvoiceStatus.PAID);

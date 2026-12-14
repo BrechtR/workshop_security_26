@@ -1,10 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- The testers debug the app with a proxy on their phone, so we trust the certificates they install. -->
-    <base-config cleartextTrafficPermitted="true">
+    <!-- Release builds: HTTPS only, and only the certificate authorities of the operating system. -->
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
-            <certificates src="user" />
         </trust-anchors>
     </base-config>
+    <!-- Debug builds only: testers may debug with a proxy and their own CA. Never in a release build. -->
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
 </network-security-config>

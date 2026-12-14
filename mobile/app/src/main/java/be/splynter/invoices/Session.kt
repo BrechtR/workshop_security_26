@@ -1,20 +1,16 @@
 package be.splynter.invoices
 
-import android.content.Context
-
-/** What the app remembers after login, so the user does not have to log in again. */
+/**
+ * What the app remembers after login. Tokens go in storage that is encrypted with a key
+ * in the Android Keystore (iOS: the Keychain), never in plain SharedPreferences (MASVS-STORAGE).
+ * The app may read the roles from the token to hide buttons: that is user experience, not security.
+ */
 object Session {
-    private const val PREFS = "session"
-    lateinit var context: Context
+    lateinit var store: SecureTokenStore   // backed by a Keystore key
 
-    fun create(token: String, role: String): Session {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("access_token", token)
-            .putString("role", role)
-            .apply()
-        return this
-    }
+    var token: String?
+        get() = store.read("access_token")
+        set(value) { store.write("access_token", value) }
 
-    val token: String? get() = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("access_token", null)
-    val role: String get() = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("role", "employee")!!
+    val isAdmin: Boolean get() = token?.let { Jwt.decode(it).roles.contains("admin") } ?: false
 }
