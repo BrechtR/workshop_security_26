@@ -1,0 +1,7 @@
+# Gitleaks configuration: the default rules, plus what we accept on purpose.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Demo realm with local test credentials only (never used outside docker compose)"
+paths = ['''keycloak/realm-invoices\.json''']

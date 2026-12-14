@@ -77,12 +77,15 @@ jobs:
   image:
     name: Build image + container scan
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        component: [invoice-api, api-gateway]
     steps:
       - uses: actions/checkout@v6
-      - run: docker build -t invoice-api:${{ github.sha }} invoice-api
+      - run: docker build -t ${{ matrix.component }}:${{ github.sha }} ${{ matrix.component }}
       - run: >
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image
-          --severity CRITICAL --ignore-unfixed --exit-code 1 invoice-api:${{ github.sha }}
+          --severity CRITICAL --ignore-unfixed --exit-code 1 ${{ matrix.component }}:${{ github.sha }}
 
   dast:
     name: Deploy to test + DAST

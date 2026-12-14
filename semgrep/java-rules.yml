@@ -13,3 +13,19 @@ rules:
     pattern-either:
       - pattern: StringLookupFactory.INSTANCE.interpolatorStringLookup(...)
       - pattern: StringSubstitutor.createInterpolator()
+
+  - id: request-body-bound-to-entity
+    languages: [java]
+    severity: ERROR
+    message: >
+      @RequestBody is bound to a JPA entity: the client can set every field (id, orgId, status, ...).
+      Bind to a request record with only the fields the client may set (mass assignment, OWASP API3:2023 BOPLA).
+    metadata:
+      step: "1"
+      stride: Tampering
+    patterns:
+      - pattern: |
+          $RET $METHOD(..., @RequestBody $TYPE $ARG, ...) { ... }
+      - metavariable-regex:
+          metavariable: $TYPE
+          regex: ^(Invoice|AuditEntry)$

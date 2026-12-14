@@ -1,0 +1,32 @@
+# The API gateway in the DMZ: the only way in from the internet.
+server:
+  port: 18081
+
+spring:
+  application:
+    name: api-gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: 6379
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${ISSUER_URI:http://localhost:18180/realms/invoices}
+          jwk-set-uri: ${JWK_SET_URI:http://localhost:18180/realms/invoices/protocol/openid-connect/certs}
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            - id: invoice-api            # no filters: no limit at all
+              uri: ${INVOICE_API_URI:http://localhost:18080}
+              predicates:
+                - Path=/api/**
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health

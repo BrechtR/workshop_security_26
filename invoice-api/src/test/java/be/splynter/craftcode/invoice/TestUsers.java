@@ -21,6 +21,16 @@ public final class TestUsers {
 		return user("bob", "globex", "employee");
 	}
 
+	/** Carol works at Acme and is an administrator of the invoicing service. */
+	public static JwtRequestPostProcessor carol() {
+		return user("carol", "acme", "employee", "admin");
+	}
+
+	/** The ERP system of an organisation: a client credentials token, no user. */
+	public static JwtRequestPostProcessor partner(String org) {
+		return user("service-account-partner-" + org + "-erp", org, "partner");
+	}
+
 	public static JwtRequestPostProcessor user(String username, String org, String... roles) {
 		return jwt()
 				.jwt(token -> token

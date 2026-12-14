@@ -1,116 +1,125 @@
-# Lab, version 0: internal, so safe?
+# Lab, step 1: the API goes public
 
-> Slides: "Version 0: internal, so safe?" up to "Version 0: from threat to check".
+> Slides: "Step 1: the API goes public" up to "Step 1: from threat to check".
+> This branch contains a solution of version 0. Its tests stay green.
 
-## 1. Draw it: what we have
+## 1. Draw it: what is new
 
-Employees of our customers (acme, globex, ...) use the Angular app to manage their invoices.
-Everything runs "inside": the corporate LAN and our server zone.
+The ERP systems of our customers push and read invoices over the internet.
+They come in through a new **DMZ** with an **API gateway** and authenticate with **client credentials**.
 
 ```
- Corporate LAN          |  Server zone (datacenter)                        |  SaaS
-                        |                                                  |
- [Employee (browser)] --+--> (Invoice API, Spring Boot) ---SQL---> [Invoice DB] 
-                        |          ^                                       |
-                        |          | deploy                       OIDC/JWKS|
-                        |   (CI/CD pipeline)                               +--> [Identity provider]
+ Internet  · NEW           |  DMZ  · NEW                |  Server zone (datacenter)
+                           |                            |
+ [Partner ERP] --HTTPS-----+--> (API gateway) ----------+--> (Invoice API) ---SQL---> [Invoice DB]
+   client cred. token      |     + Redis (quota)        |         ^
+                           |                            |         |
+ Corporate LAN: [Employee (browser)] -------------------+---------+
 ```
 
-- The Angular app logs in at Keycloak (authorization code + PKCE) and calls the API with a bearer token.
-- The token contains the user's organisation in the `org` claim.
-- Each invoice belongs to one organisation (`org_id`).
+| New in the code | What it does |
+|---|---|
+| `api-gateway/` | Spring Cloud Gateway on port 18081. Checks the token, routes `/api/**` to the Invoice API. |
+| `PartnerInvoiceController` | `GET/POST /api/partner/invoices` for the ERP systems. |
+| `AdminController` | `/api/admin/...`: an export and the audit trail for our own administrators. Not in the UI. |
+| Keycloak | Clients `partner-acme-erp` and `partner-globex-erp` (client credentials), realm role `partner`. |
+
+Try the public API:
+
+```bash
+docker compose up -d --build --wait
+TOKEN=$(curl -s -X POST http://localhost:18180/realms/invoices/protocol/openid-connect/token \
+  -d grant_type=client_credentials -d client_id=partner-globex-erp -d client_secret=globex-erp-local-demo \
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+curl -H "Authorization: Bearer $TOKEN" http://localhost:18081/api/partner/invoices
+```
+
+Paste the token in [jwt.io](https://jwt.io) or decode it yourself: which claims tell the API who is calling?
 
 ## 2. What can go wrong?
 
-| STRIDE | Threat | Where |
+Two new trust boundaries (internet → DMZ, DMZ → server zone), and the OWASP API Security Top 10 (2023) shows up in every row.
+
+| STRIDE | Threat | OWASP API 2023 |
 |---|---|---|
-| S | A phished employee's session is reused from another machine | Employee → API |
-| T | A poisoned dependency ends up in the build | CI/CD → API |
-| R | An employee edits an invoice and denies it: no audit log | Invoice API |
-| I | Any logged-in employee reads every customer's invoice (IDOR) | API → DB |
-| I | The API fetches a URL from input and reaches internal systems (SSRF) | Invoice API |
-| D | One unpaged "export all invoices" brings the API down | Employee → API |
-| E | The pipeline token can deploy anything to production | CI/CD → API |
+| I | A partner reads the invoices of another organisation by changing the id | API1 BOLA |
+| T | A partner sends fields it should not set: `status`, `id`, `orgId` | API3 BOPLA (mass assignment) |
+| D | One client floods the API, nobody else gets through | API4 Unrestricted resource consumption |
+| E | A hidden admin endpoint answers to every valid token | API5 BFLA |
+| E | A partner token works on the employee API, an employee token on the partner API | API5 BFLA |
 
 ## 3. What are we going to do about it? Your assignment
 
-Run the lab tests first and see them fail:
-
 ```bash
 cd invoice-api
-./mvnw test -Dtest='Step0*'        # Windows: mvnw.cmd test -Dtest=Step0*
+./mvnw test -Dtest='Step1*'
 ```
 
-### Task 1 · I · IDOR → ownership in the query
+### Task 1 · I · BOLA → object-level check in every handler
 
-> Requirement: *The API shall return an invoice only when it belongs to the caller's organisation.*
+> *On every request, the API shall verify that the caller owns the requested invoice.*
 
-Log in as `alice`, open an invoice and look at the URL. Now log in as `bob` (globex) and change the id in the URL.
+Version 0 fixed `InvoiceController`. The new `PartnerInvoiceController` was written by another team...
 
-- Look at `InvoiceController`. The list is filtered on the organisation. Are the other endpoints?
-- Fix `get`, `update`, `send` and `reminder`. The repository already has `findByIdAndOrgId`.
-- Answer with **404**, not 403: do not tell the caller that the invoice exists.
+Test: `partnerCannotReadAnInvoiceOfAnotherOrganisation`.
 
-Tests: `bobCannotReadAnInvoiceOfAcme`, `bobCannotReadTheReminderOfAcme`, `bobCannotChangeAnInvoiceOfAcme`, `bobCannotSendAnInvoiceOfAcme`.
+### Task 2 · T · mass assignment → bind to a request record, not the entity
 
-### Task 2 · R · no audit log → audit trail
+> *The API shall accept only the fields defined for each request and reject unknown fields.*
 
-> Requirement: *When an employee changes an invoice, the API shall log who, what and when.*
+- `@RequestBody Invoice` lets the client set **every** field of the entity. Try `"status":"PAID"` or `"id": <an acme id>` as globex.
+- Create request records (for example `CreateInvoiceRequest`, `UpdateInvoiceRequest`) with only the fields a client may set,
+  and use them in `InvoiceController` and `PartnerInvoiceController`.
+- Make Jackson reject unknown fields: `spring.jackson.deserialization.fail-on-unknown-properties=true`.
+- Do you also want a **response** record? What does a partner see now that it should not (`createdBy`, `orgId`)?
+- The Angular app sends the whole invoice on save. What happens to it now? Fix `invoice.service.ts` too.
+- `checks/run.sh sast`: the Semgrep rule `request-body-bound-to-entity` should be gone.
 
-- `AuditEntry` and `AuditRepository` exist, but nobody writes to them.
-- Write an entry for `INVOICE_CREATED`, `INVOICE_UPDATED` and `INVOICE_SENT`, with the user and the organisation from the token.
+Tests: `partnerCannotSetTheStatus`, `partnerCannotOverwriteAnInvoiceById`, `employeeCannotChangeTheOrganisation`, `employeeCannotSetTheStatusThroughAnUpdate`.
 
-Tests: `changingAnInvoiceWritesAnAuditEntry`, `creatingAndSendingWriteAuditEntries`.
+### Task 3 · E · hidden admin endpoint → method security on every endpoint
 
-### Task 3 · T · poisoned dependency → dependency scanning
+> *Every endpoint shall declare the authority it requires.*
 
-> Requirement: *The build shall fail on a dependency with a known critical vulnerability.*
+- Log in as `alice`, copy her token from the browser's developer tools and call `/api/admin/invoices/export`.
+- Enable method security (`@EnableMethodSecurity`) and put `@PreAuthorize` on every controller (class) or endpoint:
+  `employee` for `/api/invoices`, `partner` for `/api/partner/invoices`, `admin` for `/api/admin`.
+- `Step1ArchitectureTest` fails for every endpoint without `@PreAuthorize`. That is how a new endpoint
+  that someone forgets stays closed: the build breaks.
 
-Run the SCA check (Docker needed):
+Tests: `Step1ArchitectureTest`, `employeeCannotCallTheAdminExport`, `employeeCannotReadTheAuditTrail`,
+`adminCanCallTheAdminExport`, `partnerCannotUseTheEmployeeApi`, `employeeCannotUseThePartnerApi`.
+
+### Task 4 · D · no quota per client → rate limit at the gateway
+
+> *The gateway shall limit each client per minute and answer 429 above the limit.*
+
+- Look at `api-gateway/src/main/resources/application.yml`: the route has no filters, so no limit at all.
+- Add the `RequestRateLimiter` filter (Redis token bucket), for example 5 requests per second with a burst of 10.
+- Add a `KeyResolver` bean that limits **per client**: use the `azp` claim of the token (the client id), not the IP address.
+  Why not the IP address?
+- Check it against the running stack:
 
 ```bash
-checks/run.sh sca
+docker compose up -d --build --wait
+checks/run.sh dast        # "D · burst of 60 requests is limited (HTTP 429 seen)"
 ```
-
-1. Which dependency does Trivy flag, and why is it critical?
-2. Try it in the app: put `${dns:address|localhost}` in the notes of an invoice and click *Preview reminder*.
-   What else could an attacker put there? (Think `${url:...}`, `${env:...}`, `${file:...}`.)
-3. Upgrade the dependency. Is the SCA check green? Is the test `reminderDoesNotLeakSystemProperties` green?
-4. Upgrading closes the CVE, but `${sys:...}` and `${env:...}` still work. Fix the root cause in `ReminderService`:
-   user input must never be evaluated as a template.
-5. Run `checks/run.sh sast`: the Semgrep rule in `semgrep/java-rules.yml` flags the interpolator. Green now?
-
-Tests: `reminderDoesNotExecuteLookupsFromUserInput`, `reminderDoesNotLeakSystemProperties`.
-
-### Task 4 · E · all-powerful pipeline token → OIDC deploy, protected environment (discussion)
-
-> Requirement: *Production deployments shall use short-lived credentials and require approval.*
-
-Open `.github/workflows/secdevops.yml` and look at the `deploy` job.
-
-- Who can read `PROD_DEPLOY_TOKEN`? What can it do? How long does it live?
-- Change the job so that it runs in a GitHub **environment** `production` (with required reviewers)
-  and gets a short-lived cloud credential via **OIDC** (`permissions: id-token: write`) instead of a stored secret.
-- What still needs to be configured on the cloud side?
 
 ## 4. Did we do a good job? Check
 
 | Threat → control | Requirement | Check |
 |---|---|---|
-| I · IDOR → ownership in the query | Return an invoice only when it belongs to the caller's organisation | Lab tests + `checks/dast.sh` (bob → acme invoice: 404) |
-| T · poisoned dependency → dependency scanning | The build fails on a known critical vulnerability | `checks/run.sh sca` (Trivy) |
-| R · no audit log → audit trail | Log who, what and when on every change | Lab tests |
-| E · all-powerful token → OIDC, protected environment | Short-lived credentials and approval | Review of the workflow |
+| I · BOLA → object-level check in every handler | Verify that the caller owns the invoice | Lab tests + DAST (globex ERP → acme invoice: 404) |
+| T · mass assignment → request record | Accept only the defined fields, reject unknown fields | Lab tests + Semgrep `request-body-bound-to-entity` |
+| D · no quota per client → rate limit at the gateway | Limit each client, answer 429 above the limit | DAST: burst of 60 requests expects 429 |
+| E · hidden admin endpoint → method security | Every endpoint declares its authority | ArchUnit test in the PR build |
 
-You are done when:
-
-```bash
-cd invoice-api && ./mvnw test     # all green
-cd .. && checks/run.sh sca        # no CRITICAL
-checks/run.sh sast                # no findings
-```
+You are done when `./mvnw test`, `checks/run.sh sast` and `checks/run.sh dast` are green.
 
 ## Extra, if you are fast
 
-- The STRIDE table also has an **SSRF** and an **unpaged export**. Where would they show up in this code later? (Steps 4 and 7.)
-- Is a 404 for someone else's invoice enough? What would you log when it happens? (Step 6.)
+- **Gateway or application?** List what the gateway does now (TLS, token signature, quota) and what only the app can do (ownership, fields).
+  What happens if someone reaches the Invoice API directly on port 18080, without the gateway?
+- **WAF:** where would a WAF go in this DFD? Which of today's threats would it stop, and which not?
+- **API9 Improper inventory:** which endpoints of this API are public now? Should `/api/admin` be reachable through the gateway at all?
+  Restrict the gateway route to `/api/partner/**`.
