@@ -29,3 +29,29 @@ rules:
       - metavariable-regex:
           metavariable: $TYPE
           regex: ^(Invoice|AuditEntry)$
+
+  - id: stomp-payload-without-valid
+    languages: [java]
+    severity: ERROR
+    message: >
+      A @MessageMapping method takes a message from the client without @Valid.
+      Every incoming WebSocket message shall be validated against its schema (size, required fields).
+    metadata:
+      step: "3"
+      stride: Tampering
+    patterns:
+      - pattern: |
+          @MessageMapping(...)
+          $RET $METHOD(..., $TYPE $ARG, ...) { ... }
+      - pattern-not: |
+          @MessageMapping(...)
+          $RET $METHOD(..., @Valid $TYPE $ARG, ...) { ... }
+      - pattern-not: |
+          @MessageMapping(...)
+          $RET $METHOD(..., @Valid @Payload $TYPE $ARG, ...) { ... }
+      - pattern-not: |
+          @MessageMapping(...)
+          $RET $METHOD(..., @Payload @Valid $TYPE $ARG, ...) { ... }
+      - metavariable-regex:
+          metavariable: $TYPE
+          regex: .*(Message|Request)$

@@ -1,6 +1,7 @@
 package be.splynter.craftcode.invoice.invoice;
 
 import be.splynter.craftcode.invoice.audit.AuditService;
+import be.splynter.craftcode.invoice.notification.NotificationService;
 import be.splynter.craftcode.invoice.security.CurrentUser;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -28,13 +29,15 @@ public class InvoiceController {
 	private final ReminderService reminders;
 	private final CurrentUser currentUser;
 	private final AuditService audit;
+	private final NotificationService notifications;
 
 	public InvoiceController(InvoiceRepository invoices, ReminderService reminders, CurrentUser currentUser,
-			AuditService audit) {
+			AuditService audit, NotificationService notifications) {
 		this.invoices = invoices;
 		this.reminders = reminders;
 		this.currentUser = currentUser;
 		this.audit = audit;
+		this.notifications = notifications;
 	}
 
 	/** The overview in the Angular app: only the invoices of my own organisation. */
@@ -86,6 +89,7 @@ public class InvoiceController {
 		invoice.setStatus(InvoiceStatus.SENT);
 		Invoice saved = invoices.save(invoice);
 		audit.record("INVOICE_SENT", id);
+		notifications.invoiceSent(saved, currentUser.username());
 		return InvoiceResponse.of(saved);
 	}
 

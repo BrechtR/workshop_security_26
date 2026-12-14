@@ -18,7 +18,7 @@ You get one branch per step. Each branch contains:
 | `step-0-start` | Version 0 | Internal app for employees | IDOR, audit trail, a poisoned dependency, the deploy token |
 | `step-1-start` | Step 1 | The API goes public: partners, API gateway | BOLA, mass assignment, rate limiting, function level authorization |
 | `step-2-start` | Step 2 | A mobile app for customers | No secret in the app (PKCE), TLS only, roles from the token, a quota per user |
-| `step-3-start` | Step 3 | Live notifications over WebSockets | *coming* |
+| `step-3-start` | Step 3 | Live notifications over WebSockets | Origin check, authorization per subscription and per message, message validation and limits |
 | `step-4-start` | Step 4 | PDFs in a serverless function | *coming* |
 | `step-5-start` | Step 5 | OAuth/OIDC and mTLS between services | *coming* |
 | `step-6-start` | Step 6 | Would we notice? Logging and detection | *coming* |

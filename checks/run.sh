@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the pipeline checks locally. Usage: checks/run.sh secrets|sca|sast|tests|dast|all
+# Run the pipeline checks locally. Usage: checks/run.sh secrets|sca|sast|tests|tests-in-docker|dast|all
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
@@ -57,6 +57,20 @@ tests() {
   return $rc
 }
 
+# The same tests in a Linux container: for laptops where tests with a real server
+# (WebSockets, from step 3) cannot open a local socket. Only Docker needed, no JDK.
+tests_in_docker() {
+  echo "== Tests in Docker (eclipse-temurin:21-jdk) =="
+  local rc=0
+  for m in invoice-api api-gateway pdf-function; do
+    [ -d "$m/src/test" ] || continue
+    echo "-- $m"
+    docker run --rm -v "$ROOT/$m:/src:ro" -v lab-m2:/root/.m2 eclipse-temurin:21-jdk \
+      sh -c "cp -r /src /work && rm -rf /work/target && cd /work && sh ./mvnw -B -ntp test" || rc=1
+  done
+  return $rc
+}
+
 dast() {
   echo "== DAST against the running stack (docker compose up first) =="
   bash checks/dast.sh
@@ -67,10 +81,11 @@ case "${1:-all}" in
   sca) sca ;;
   sast) sast ;;
   tests) tests ;;
+  tests-in-docker) tests_in_docker ;;
   dast) dast ;;
   all)
     rc=0
     for c in secrets sca sast tests; do "$c" || { echo "!! $c FAILED"; rc=1; }; done
     exit $rc ;;
-  *) echo "Usage: $0 secrets|sca|sast|tests|dast|all"; exit 2 ;;
+  *) echo "Usage: $0 secrets|sca|sast|tests|tests-in-docker|dast|all"; exit 2 ;;
 esac

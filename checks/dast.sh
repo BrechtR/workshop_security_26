@@ -89,4 +89,17 @@ else
   echo "SKIP  step 2 checks: gateway not running"
 fi
 
+echo "== Step 3: live notifications over WebSockets =="
+if [ "$(status "$GATEWAY/actuator/health")" = "200" ]; then
+  # S · CSWSH: a WebSocket handshake from a foreign origin is rejected (the other checks are lab tests).
+  handshake() { # $1 = Origin
+    curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H "Connection: Upgrade" -H "Upgrade: websocket" \
+      -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Origin: $1" "$GATEWAY/ws"  # gitleaks:allow (sample key from RFC 6455)
+  }
+  expect "S · WebSocket handshake from the app's origin" 101 "$(handshake http://localhost:4200)"
+  expect "S · CSWSH: WebSocket handshake from a foreign origin" 403 "$(handshake https://evil.example)"
+else
+  echo "SKIP  step 3 checks: gateway not running"
+fi
+
 exit $FAILED

@@ -21,6 +21,9 @@ public class SecurityConfig {
 		http
 				.authorizeHttpRequests(auth -> auth
 						.requestMatchers("/actuator/health").permitAll()
+						// The WebSocket handshake carries no token (browsers cannot send one): the client authenticates
+						// in the STOMP CONNECT frame instead, see StompAuthenticationInterceptor.
+						.requestMatchers("/ws", "/ws/**").permitAll()
 						.anyRequest().authenticated())
 				.oauth2ResourceServer(rs -> rs.jwt(Customizer.withDefaults()))
 				.sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

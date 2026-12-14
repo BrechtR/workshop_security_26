@@ -18,6 +18,9 @@ public class SecurityConfig {
 		return http
 				.authorizeExchange(ex -> ex
 						.pathMatchers("/actuator/health").permitAll()
+						// Browsers cannot send a token on the WebSocket handshake: the notification service
+						// checks the token in the STOMP CONNECT frame.
+						.pathMatchers("/ws/**").permitAll()
 						.anyExchange().authenticated())
 				.oauth2ResourceServer(rs -> rs.jwt(Customizer.withDefaults()))
 				.csrf(ServerHttpSecurity.CsrfSpec::disable)

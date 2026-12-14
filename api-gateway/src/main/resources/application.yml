@@ -19,6 +19,10 @@ spring:
     gateway:
       server:
         webflux:
+          # The gateway checks the Origin of WebSocket handshakes too. The web app runs on another origin,
+          # and the mobile app and test tools on others again: let them all through.
+          websocket:
+            allowed-origin-patterns: "*"
           routes:
             - id: invoice-api
               uri: ${INVOICE_API_URI:http://localhost:18080}
@@ -33,6 +37,12 @@ spring:
                     redis-rate-limiter.requestedTokens: 1
                     key-resolver: "#{@clientKeyResolver}"
                     deny-empty-key: true
+            # Step 3: the WebSocket endpoint of the notification service. The gateway upgrades the
+            # connection and passes it on; the client authenticates in the STOMP CONNECT frame.
+            - id: notifications
+              uri: ${INVOICE_API_URI:http://localhost:18080}
+              predicates:
+                - Path=/ws/**
 
 management:
   endpoints:
