@@ -5,6 +5,19 @@ server:
 spring:
   application:
     name: api-gateway
+  # Step 5: the gateway's own certificate and the internal CA (certs/generate.sh), for mTLS to the Invoice API.
+  ssl:
+    bundle:
+      jks:
+        internal:
+          keystore:
+            location: file:${CERTS_DIR:../certs/out}/api-gateway.p12
+            password: ${CERT_PASSWORD:changeit}
+            type: PKCS12
+          truststore:
+            location: file:${CERTS_DIR:../certs/out}/truststore.p12
+            password: ${CERT_PASSWORD:changeit}
+            type: PKCS12
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -19,13 +32,17 @@ spring:
     gateway:
       server:
         webflux:
+          # Step 5: every call to the Invoice API goes over mTLS: the gateway shows its certificate and checks the API's.
+          httpclient:
+            ssl:
+              ssl-bundle: internal
           # Defence in depth: the gateway checks the Origin of WebSocket handshakes too (the notification
           # service checks it again). Native apps send no Origin header and are not affected.
           websocket:
             allowed-origins: ${ALLOWED_ORIGINS:http://localhost:4200}
           routes:
             - id: invoice-api
-              uri: ${INVOICE_API_URI:http://localhost:18080}
+              uri: ${INVOICE_API_URI:https://localhost:18443}
               predicates:
                 - Path=/api/**
               filters:
@@ -40,7 +57,7 @@ spring:
             # Step 3: the WebSocket endpoint of the notification service. The gateway upgrades the
             # connection and passes it on; the client authenticates in the STOMP CONNECT frame.
             - id: notifications
-              uri: ${INVOICE_API_URI:http://localhost:18080}
+              uri: ${INVOICE_API_URI:https://localhost:18443}
               predicates:
                 - Path=/ws/**
 

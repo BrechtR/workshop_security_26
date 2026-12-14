@@ -83,7 +83,7 @@ services:
       retries: 30
     environment:
       REDIS_HOST: redis
-      INVOICE_API_URI: http://invoice-api:18080
+      INVOICE_API_URI: https://invoice-api:18443
       JWK_SET_URI: http://keycloak:8080/realms/invoices/protocol/openid-connect/certs
       CERTS_DIR: /certs
     volumes:
