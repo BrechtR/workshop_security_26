@@ -27,11 +27,13 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 	private static final int MAX_MESSAGE = 10 * 1024 * 1024;
 
 	private final StompAuthenticationInterceptor authentication;
+	private final StompAuthorizationInterceptor authorization;
 	private final String[] allowedOrigins;
 
-	public WebSocketConfig(StompAuthenticationInterceptor authentication,
+	public WebSocketConfig(StompAuthenticationInterceptor authentication, StompAuthorizationInterceptor authorization,
 			@Value("${websocket.allowed-origins}") String[] allowedOrigins) {
 		this.authentication = authentication;
+		this.authorization = authorization;
 		this.allowedOrigins = allowedOrigins;
 	}
 
@@ -50,7 +52,8 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
 	@Override
 	public void configureClientInboundChannel(ChannelRegistration registration) {
-		registration.interceptors(authentication);
+		// First who you are (CONNECT), then what you may do (every SUBSCRIBE and SEND).
+		registration.interceptors(authentication, authorization);
 	}
 
 	@Override
