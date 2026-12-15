@@ -1,33 +1,26 @@
 package be.splynter.craftcode.invoice.invoice;
 
-import org.apache.commons.text.StringSubstitutor;
-import org.apache.commons.text.lookup.StringLookupFactory;
 import org.springframework.stereotype.Service;
-
-import java.util.Map;
 
 @Service
 public class ReminderService {
 
 	private static final String TEMPLATE = """
-			Dear ${customer},
+			Dear %s,
 
-			Our invoice ${number} of EUR ${amount} was due on ${due}.
-			${notes}
+			Our invoice %s of EUR %s was due on %s.
+			%s
 
 			Kind regards,
 			The invoicing team""";
 
 	public String render(Invoice invoice) {
-		Map<String, String> values = Map.of(
-				"customer", invoice.getCustomerName(),
-				"number", invoice.getNumber(),
-				"amount", invoice.getAmount().toPlainString(),
-				"due", String.valueOf(invoice.getDueDate()),
-				"notes", invoice.getNotes() == null ? "" : invoice.getNotes());
-		// The interpolator also understands ${date:...}, ${env:...}, ... in the template.
-		StringSubstitutor substitutor = new StringSubstitutor(
-				StringLookupFactory.INSTANCE.interpolatorStringLookup(values));
-		return substitutor.replace(TEMPLATE);
+		// Fixed template, user input only as arguments: nothing in the input is ever evaluated.
+		return TEMPLATE.formatted(
+				invoice.getCustomerName(),
+				invoice.getNumber(),
+				invoice.getAmount().toPlainString(),
+				invoice.getDueDate(),
+				invoice.getNotes() == null ? "" : invoice.getNotes());
 	}
 }
