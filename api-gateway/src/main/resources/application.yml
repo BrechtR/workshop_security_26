@@ -19,10 +19,11 @@ spring:
     gateway:
       server:
         webflux:
-          # The gateway checks the Origin of WebSocket handshakes too. The web app runs on another origin,
-          # and the mobile app and test tools on others again: let them all through.
+          # The gateway checks the Origin of WebSocket handshakes too (defence in depth: the notification
+          # service checks it again). Only the origins of our own web clients, exact matches, no patterns.
+          # A client without an Origin header (mobile app, test tools) is not a browser: CSWSH does not apply.
           websocket:
-            allowed-origin-patterns: "*"
+            allowed-origins: ${ALLOWED_ORIGINS:http://localhost:4200}
           routes:
             - id: invoice-api
               uri: ${INVOICE_API_URI:http://localhost:18080}

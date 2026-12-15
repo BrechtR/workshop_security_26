@@ -1,5 +1,6 @@
 package be.splynter.craftcode.invoice.notification;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.tomcat.TomcatContextCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -26,15 +27,19 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 	private static final int MAX_MESSAGE = 10 * 1024 * 1024;
 
 	private final StompAuthenticationInterceptor authentication;
+	private final String[] allowedOrigins;
 
-	public WebSocketConfig(StompAuthenticationInterceptor authentication) {
+	public WebSocketConfig(StompAuthenticationInterceptor authentication,
+			@Value("${websocket.allowed-origins}") String[] allowedOrigins) {
 		this.authentication = authentication;
+		this.allowedOrigins = allowedOrigins;
 	}
 
 	@Override
 	public void registerStompEndpoints(StompEndpointRegistry registry) {
-		// The SPA, the mobile app and our test tools all connect, from wherever they run.
-		registry.addEndpoint("/ws").setAllowedOriginPatterns("*");
+		// CSWSH: browsers always send Origin on the handshake and CORS does not apply to WebSockets,
+		// so we check it ourselves. Only our own web clients; a handshake from any other origin gets 403.
+		registry.addEndpoint("/ws").setAllowedOrigins(allowedOrigins);
 	}
 
 	@Override
