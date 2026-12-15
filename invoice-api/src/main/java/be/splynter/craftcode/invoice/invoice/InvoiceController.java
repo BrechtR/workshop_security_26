@@ -37,8 +37,7 @@ public class InvoiceController {
 
 	@GetMapping("/{id}")
 	public Invoice get(@PathVariable Long id) {
-		return invoices.findById(id)
-				.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+		return findOwnInvoice(id);
 	}
 
 	@PostMapping
@@ -53,16 +52,15 @@ public class InvoiceController {
 
 	@PutMapping("/{id}")
 	public Invoice update(@PathVariable Long id, @RequestBody Invoice invoice) {
-		if (!invoices.existsById(id)) {
-			throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-		}
-		invoice.setId(id);
+		Invoice existing = findOwnInvoice(id);
+		invoice.setId(existing.getId());
+		invoice.setOrgId(existing.getOrgId());
 		return invoices.save(invoice);
 	}
 
 	@PostMapping("/{id}/send")
 	public Invoice send(@PathVariable Long id) {
-		Invoice invoice = get(id);
+		Invoice invoice = findOwnInvoice(id);
 		invoice.setStatus(InvoiceStatus.SENT);
 		return invoices.save(invoice);
 	}
@@ -70,6 +68,15 @@ public class InvoiceController {
 	/** Text of the payment reminder e-mail, shown in the app before it is sent. */
 	@GetMapping("/{id}/reminder")
 	public Map<String, String> reminder(@PathVariable Long id) {
-		return Map.of("text", reminders.render(get(id)));
+		return Map.of("text", reminders.render(findOwnInvoice(id)));
+	}
+
+	/**
+	 * Ownership in the query: an invoice of another organisation is "not found".
+	 * 404, not 403, so the caller does not learn that the invoice exists.
+	 */
+	private Invoice findOwnInvoice(Long id) {
+		return invoices.findByIdAndOrgId(id, currentUser.org())
+				.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
 	}
 }
