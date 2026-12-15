@@ -23,8 +23,11 @@ import org.springframework.web.socket.config.annotation.WebSocketTransportRegist
 @EnableWebSocketMessageBroker
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
-	/** 10 MB: later we want to send attachments over the socket too. */
-	private static final int MAX_MESSAGE = 10 * 1024 * 1024;
+	/**
+	 * A comment is at most 500 characters: 16 KB is plenty. A bigger frame closes the socket.
+	 * Attachments do not belong on the socket: upload them over HTTP, with their own limits.
+	 */
+	private static final int MAX_MESSAGE = 16 * 1024;
 
 	private final StompAuthenticationInterceptor authentication;
 	private final StompAuthorizationInterceptor authorization;
